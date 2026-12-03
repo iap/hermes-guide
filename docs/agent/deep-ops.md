@@ -267,9 +267,13 @@ agent what it must not assume.
   cua-driver fails the same way (Swift Foundation symbol; upstream #141649).
   Handling: keep `pm/lock.json` node pinned to a runnable 24.x — 24.13.1 is the
   known-good store build — with digests from official nodejs.org SHASUMS256
-  files; keep `--without cua-driver`; once the tail is owed again, clear
-  `~/.hermes/installs/<install-id>/source-completion-{pending,attempts}` and let
-  one uninterrupted `hermes` command run the tail. Scoped
+  files (unofficial-builds for `*-musl`); clear
+  `~/.hermes/installs/<install-id>/source-completion-{pending,attempts}` before
+  the install, then run `hermes pm install --without cua-driver` (the default
+  closure installs node/npm/pnpm and omits cua-driver), verify with
+  `hermes pm doctor`, and let one uninterrupted `hermes --version` confirm it.
+  `hermes pm install node` cannot combine with `--without`; `hermes pm lock
+  --bump` can hang on this host class. Scoped
   `hermes pm update node --check` respects a hand-set pin ("up to date"); only a
   full `hermes update` re-resolution jumps the major. Upstream tracking:
   #137512 (node), #130574 (skip-Node escape hatch), #141649 (cua-driver).

@@ -60,10 +60,9 @@ def _home_without_install() -> str:
     return tempfile.mkdtemp()
 
 
-def _home_with_tail(pending=True, attempts="6") -> str:
-    td = _home_with_lock(None)
-    install = os.path.join(td, "installs", "aa03cbec179cdd8e")
-    os.makedirs(install)
+def _write_tail(home, install_id, pending, attempts):
+    install = os.path.join(home, "installs", install_id)
+    os.makedirs(install, exist_ok=True)
     if pending:
         with open(os.path.join(install, "source-completion-pending"), "w",
                   encoding="utf-8") as fh:
@@ -72,6 +71,11 @@ def _home_with_tail(pending=True, attempts="6") -> str:
         with open(os.path.join(install, "source-completion-attempts"), "w",
                   encoding="utf-8") as fh:
             fh.write(attempts)
+
+
+def _home_with_tail(pending=True, attempts="6") -> str:
+    td = _home_with_lock(None)
+    _write_tail(td, "aa03cbec179cdd8e", pending, attempts)
     return td
 
 
@@ -370,6 +374,40 @@ def test_malformed_attempts_never_crash():
     assert result["status"] == "healthy", result
 
 
+def test_attempts_without_marker_falls_through():
+    checks = _load_checks()
+    checks._hermes_home = lambda: _home_with_tail(pending=False, attempts="6")
+    result = checks.check_update_lock()
+    assert result["status"] == "healthy", result
+
+
+def test_cross_install_attempts_do_not_qualify():
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    _write_tail(home, "low", True, "2")
+    _write_tail(home, "high", False, "6")
+    checks._hermes_home = lambda: home
+    result = checks.check_update_lock()
+    assert result["status"] == "healthy", result
+
+
+def test_capped_tail_keeps_held_lock_visible():
+    checks = _load_checks()
+    home = _home_with_tail()
+    path = os.path.join(home, "hermes-agent", ".git", "hermes-update.lock")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"{_dead_pid()}\n1792133081\n")
+    release = _hold_lock(path)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        release()
+    assert result["id"] == "UPDATE_TAIL_PENDING", result
+    assert "wedges" in " ".join(str(d) for d in result["detail"]), result
+    assert "do not remove" in " ".join(str(d) for d in result["detail"]), result
+
+
 def test_update_label_registered():
     checks = _load_checks()
     assert "update" in checks.labels()
@@ -399,6 +437,9 @@ def main() -> int:
         test_backed_off_tail_is_broken,
         test_tail_below_cap_does_not_override_lock_audit,
         test_malformed_attempts_never_crash,
+        test_attempts_without_marker_falls_through,
+        test_cross_install_attempts_do_not_qualify,
+        test_capped_tail_keeps_held_lock_visible,
         test_update_label_registered,
     ]
     failed = 0

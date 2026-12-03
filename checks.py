@@ -2710,34 +2710,27 @@ def _windows_pid_alive(pid):
 
 
 def _update_tail_state(home):
-    """Read update-completion markers under *home* without acting on them."""
+    """Installs whose completion marker and attempt count both reached the cap."""
     installs = pathlib.Path(home) / "installs"
-    markers = sorted(installs.glob("*/" + _UPDATE_TAIL_PENDING_NAME))
-    attempts_files = sorted(installs.glob("*/" + _UPDATE_TAIL_ATTEMPTS_NAME))
-    if not markers and not attempts_files:
-        return None
-    attempts = []
-    for path in attempts_files:
+    qualified: list[tuple[pathlib.Path, pathlib.Path, int]] = []
+    if not installs.is_dir():
+        return qualified
+    for install in sorted(p for p in installs.iterdir() if p.is_dir()):
+        marker = install / _UPDATE_TAIL_PENDING_NAME
+        attempts_file = install / _UPDATE_TAIL_ATTEMPTS_NAME
+        if not marker.is_file():
+            continue
         try:
-            attempts.append(int(path.read_text(encoding="utf-8").strip()))
+            attempts = int(attempts_file.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             continue
-    return markers, attempts_files, max(attempts) if attempts else None
+        if attempts >= _UPDATE_TAIL_MAX_ATTEMPTS:
+            qualified.append((marker, attempts_file, attempts))
+    return qualified
 
 
 def check_update_lock():
-    """Read-only audit of the update lock and completion-tail markers.
-
-    A completion tail that has reached its six-attempt cap is broken: every
-    launch still owes the same repair. Otherwise the checkout lock is resolved
-    like the installed updater (git common dir, ZIP-install root fallback);
-    an unrecognized layout reads unknown, never healthy. Tests owner-PID
-    liveness, then the kernel lock itself: a dead owner with a HELD checkout
-    is genuinely wedged (broken — wait for the holder, never delete); a dead
-    owner with a FREE checkout is harmless residue (informational — safe to
-    remove with human confirmation, CLI unaffected); anything unmeasurable
-    reads unknown. Never removes anything.
-    """
+    """Read-only audit of update locks, keeping a capped tail and lock visible."""
     home = _hermes_home()
     if not home:
         return {
@@ -2747,13 +2740,32 @@ def check_update_lock():
             "detail": None,
         }
     tail = _update_tail_state(home)
-    if tail is not None and tail[2] is not None and tail[2] >= _UPDATE_TAIL_MAX_ATTEMPTS:
-        return {
-            "id": "UPDATE_TAIL_PENDING",
-            "status": "broken",
-            "reason": f"update completion tail backed off after {tail[2]} attempts",
-            "detail": [str(p) for p in (*tail[0], *tail[1])],
-        }
+    result = _check_update_lock_only(home)
+    if not tail:
+        return result
+    detail = [str(p) for entry in tail for p in entry[:2]]
+    detail.append(f"lock audit: {result.get('status')} — {result.get('reason')}")
+    lock_detail = result.get("detail")
+    if lock_detail is not None:
+        detail.extend([str(d) for d in lock_detail] if isinstance(lock_detail, list) else [str(lock_detail)])
+    return {
+        "id": "UPDATE_TAIL_PENDING",
+        "status": "broken",
+        "reason": f"update completion tail backed off after {tail[0][2]} attempts",
+        "detail": detail,
+    }
+
+
+def _check_update_lock_only(home):
+    """Resolve the checkout lock like the installed updater.
+
+    An unrecognized layout reads unknown, never healthy. Tests owner-PID
+    liveness, then the kernel lock itself: a dead owner with a HELD checkout is
+    genuinely wedged (broken — wait for the holder, never delete); a dead owner
+    with a FREE checkout is harmless residue (informational — safe to remove with
+    human confirmation, CLI unaffected); anything unmeasurable reads unknown.
+    Never removes anything.
+    """
     try:
         candidates = _checkout_lock_candidates(home)
     except OSError as exc:
@@ -3130,12 +3142,13 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "dashboard node OS floor mismatch",
         ("The pinned Node requires a newer macOS than this host provides, so "
         "the staged binary fails dyld verification and the Web UI cannot build."),
-        ("Pin Node to a host-compatible 24.x build: edit pm/lock.json's node "
-        "entry (version + per-target sha256 from nodejs.org SHASUMS256.txt), "
-        "then `hermes pm install node`. Do not use `hermes pm lock --bump` "
-        "(it rehashes every target including Termux and can fail on missing "
-        "archives). Full steps in the diagnosing-path skill. Or upgrade "
-        "macOS. Workaround: `hermes dashboard --skip-build`."),
+        ("Pin Node to a host-compatible 24.x build in pm/lock.json with "
+        "official SHASUMS256 digests, clear the `source-completion-*` "
+        "backoff markers, then run `hermes pm install --without cua-driver` "
+        "and verify with `hermes pm doctor`. Do not use `hermes pm lock "
+        "--bump` (it can hang on this host class) or `hermes pm install "
+        "node`. Full steps in `diagnosing-update`. Or upgrade macOS. "
+        "Workaround: `hermes dashboard --skip-build`."),
     ),
     "DASHBOARD_NODE_ENGINES_MISMATCH": (
         "dashboard node engines mismatch",
@@ -3329,7 +3342,7 @@ def _gateway_owner_stale(home):
     if not pid_record or not lock_record or pid_record[0] == lock_record[0]:
         return None
     pid_start, lock_start = pid_record[1], lock_record[1]
-    if pid_start is not None and lock_start is not None and pid_start >= lock_start:
+    if pid_start is None or lock_start is None or pid_start >= lock_start:
         return None
     try:
         state = json.loads(pathlib.Path(os.path.join(home, "gateway_state.json")).read_text(encoding="utf-8"))
@@ -3372,11 +3385,8 @@ def _parse_log_timestamp(line: str):
 def check_gateway_health():
     """Read-only audit of gateway owner records and websocket disconnects.
 
-    Reports stale owner records when ``gateway.pid`` and ``gateway.lock`` name
-    different PIDs, otherwise reports the last disconnect reason, the websocket
-    message count, and whether a >20s blocking call (API latency or tool
-    execution) occurred within 120s before the disconnect — the event-loop-stall
-    signature that starves keepalive pings. Never mutates anything.
+    A stale owner is broken, but the log audit still runs so concurrent
+    disconnect evidence stays visible in the same envelope.
     """
     home = _hermes_home()
     if not home:
@@ -3387,17 +3397,28 @@ def check_gateway_health():
             "detail": None,
         }
     owner_stale = _gateway_owner_stale(home)
-    if owner_stale:
-        pid_record, lock_record = owner_stale
-        return {
-            "id": "GATEWAY_OWNER_STALE",
-            "status": "broken",
-            "reason": "gateway owner records disagree (stale gateway.pid)",
-            "detail": [
-                f"{os.path.join(home, 'gateway.pid')} -> pid={pid_record[0]} start_time={pid_record[1]}",
-                f"{os.path.join(home, 'gateway.lock')} -> pid={lock_record[0]} start_time={lock_record[1]}",
-            ],
-        }
+    result = _check_gateway_logs(home)
+    if not owner_stale:
+        return result
+    pid_record, lock_record = owner_stale
+    detail = [
+        f"{os.path.join(home, 'gateway.pid')} -> pid={pid_record[0]} start_time={pid_record[1]}",
+        f"{os.path.join(home, 'gateway.lock')} -> pid={lock_record[0]} start_time={lock_record[1]}",
+        f"log audit: {result.get('status')} — {result.get('reason')}",
+    ]
+    log_detail = result.get("detail")
+    if log_detail is not None:
+        detail.extend([str(d) for d in log_detail] if isinstance(log_detail, list) else [str(log_detail)])
+    return {
+        "id": "GATEWAY_OWNER_STALE",
+        "status": "broken",
+        "reason": "gateway owner records disagree (stale gateway.pid)",
+        "detail": detail,
+    }
+
+
+def _check_gateway_logs(home):
+    """Audit the log tail for disconnects, send failures and keepalive timeouts."""
     log_path = os.path.join(home, "logs", "agent.log")
     try:
         lines = _read_log_tail(log_path, _GATEWAY_LOG_TAIL_LINES)

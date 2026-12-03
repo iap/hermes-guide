@@ -257,6 +257,34 @@ def main() -> int:
     if bare.get("status") != "healthy":
         failures.append(f"bare/malformed owner records expected healthy, got {bare}")
 
+    # 9e. Stale owner and a log failure: both visible in one envelope.
+    both_home = _home_with_owner(
+        '{"pid": 794, "start_time": 179571626680}',
+        '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=794,
+    )
+    os.makedirs(os.path.join(both_home, "logs"))
+    with open(os.path.join(both_home, "logs", "agent.log"), "w", encoding="utf-8") as fh:
+        fh.write(ts_line(1, "INFO tui_gateway.ws: ws closed peer=x reason=receive_failed messages=7"))
+    with patch.object(checks, "_hermes_home", return_value=both_home):
+        both = checks.check_gateway_health()
+    if both.get("id") != "GATEWAY_OWNER_STALE":
+        failures.append(f"stale owner + log failure expected GATEWAY_OWNER_STALE, got {both}")
+    both_detail = " ".join(str(d) for d in (both.get("detail") or []))
+    if "log audit:" not in both_detail or "receive_failed" not in both_detail:
+        failures.append(f"stale owner envelope hid log evidence: {both_detail}")
+
+    # 9f. A record without start_time cannot be proven older.
+    bare_start_home = _home_with_owner(
+        "794",
+        '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=794,
+    )
+    with patch.object(checks, "_hermes_home", return_value=bare_start_home):
+        bare_start = checks.check_gateway_health()
+    if bare_start.get("status") != "healthy":
+        failures.append(f"record without start_time must not be guessed stale, got {bare_start}")
+
     if failures:
         print("FAIL:")
         for failure in failures:
