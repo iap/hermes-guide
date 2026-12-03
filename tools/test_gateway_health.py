@@ -234,6 +234,7 @@ def main() -> int:
     agreeing_home = _home_with_owner(
         '{"pid": 1582, "start_time": 179571626680}',
         '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=1582,
     )
     with patch.object(checks, "_hermes_home", return_value=agreeing_home):
         agreeing = checks.check_gateway_health()
@@ -244,6 +245,7 @@ def main() -> int:
     newer_home = _home_with_owner(
         '{"pid": 794, "start_time": 179622469699}',
         '{"pid": 1582, "start_time": 179571626680}',
+        state_pid=794,
     )
     with patch.object(checks, "_hermes_home", return_value=newer_home):
         newer = checks.check_gateway_health()

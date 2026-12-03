@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -408,6 +409,48 @@ def test_capped_tail_keeps_held_lock_visible():
     assert "do not remove" in " ".join(str(d) for d in result["detail"]), result
 
 
+def test_unreadable_install_dir_keeps_lock_audit():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    installs = os.path.join(home, "installs")
+    os.makedirs(installs)
+    os.chmod(installs, 0)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        os.chmod(installs, 0o755)
+    assert result["status"] == "healthy", result
+    assert any("could not be inspected" in str(d) for d in (result["detail"] or [])), result
+
+
+def test_fifo_attempts_file_does_not_block():
+    if os.name == "nt" or not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    install = os.path.join(home, "installs", "fifo")
+    os.makedirs(install)
+    with open(os.path.join(install, "source-completion-pending"), "w", encoding="utf-8"):
+        pass
+    os.mkfifo(os.path.join(install, "source-completion-attempts"))
+
+    def _timeout(*_):
+        raise TimeoutError("check blocked on a FIFO")
+
+    prior = signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(5)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prior)
+    assert result["status"] == "healthy", result
+
+
 def test_update_label_registered():
     checks = _load_checks()
     assert "update" in checks.labels()
@@ -440,6 +483,8 @@ def main() -> int:
         test_attempts_without_marker_falls_through,
         test_cross_install_attempts_do_not_qualify,
         test_capped_tail_keeps_held_lock_visible,
+        test_unreadable_install_dir_keeps_lock_audit,
+        test_fifo_attempts_file_does_not_block,
         test_update_label_registered,
     ]
     failed = 0

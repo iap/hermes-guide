@@ -2515,9 +2515,6 @@ def check_session_health():
 _UPDATE_LOCK_INSTALL_DIR = "hermes-agent"
 _UPDATE_LOCK_GIT_NAME = "hermes-update.lock"
 _UPDATE_LOCK_ROOT_NAME = ".hermes-update.lock"
-_UPDATE_TAIL_PENDING_NAME = "source-completion-pending"
-_UPDATE_TAIL_ATTEMPTS_NAME = "source-completion-attempts"
-_UPDATE_TAIL_MAX_ATTEMPTS = 6
 # Windows lease range mirroring the updater's R5b joiner slots: a dead
 # owner's completion child holds a lease byte, not the main byte.
 _WINDOWS_LOCK_OFFSET = 1 << 20
@@ -2710,23 +2707,27 @@ def _windows_pid_alive(pid):
 
 
 def _update_tail_state(home):
-    """Installs whose completion marker and attempt count both reached the cap."""
+    """Qualified installs plus any error that prevented scanning them."""
     installs = pathlib.Path(home) / "installs"
     qualified: list[tuple[pathlib.Path, pathlib.Path, int]] = []
     if not installs.is_dir():
-        return qualified
-    for install in sorted(p for p in installs.iterdir() if p.is_dir()):
-        marker = install / _UPDATE_TAIL_PENDING_NAME
-        attempts_file = install / _UPDATE_TAIL_ATTEMPTS_NAME
-        if not marker.is_file():
+        return qualified, None
+    try:
+        children = sorted(p for p in installs.iterdir() if p.is_dir())
+    except OSError as exc:
+        return qualified, str(exc)
+    for install in children:
+        marker = install / constants.UPDATE_TAIL_PENDING_FILENAME
+        attempts_file = install / constants.UPDATE_TAIL_ATTEMPTS_FILENAME
+        if not marker.is_file() or not attempts_file.is_file():
             continue
         try:
             attempts = int(attempts_file.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             continue
-        if attempts >= _UPDATE_TAIL_MAX_ATTEMPTS:
+        if attempts >= constants.UPDATE_TAIL_MAX_ATTEMPTS:
             qualified.append((marker, attempts_file, attempts))
-    return qualified
+    return qualified, None
 
 
 def check_update_lock():
@@ -2739,8 +2740,14 @@ def check_update_lock():
             "reason": "cannot resolve $HERMES_HOME",
             "detail": None,
         }
-    tail = _update_tail_state(home)
+    tail, scan_error = _update_tail_state(home)
     result = _check_update_lock_only(home)
+    if scan_error is not None:
+        note = f"update tail markers could not be inspected: {scan_error}"
+        existing = result.get("detail")
+        base = [str(d) for d in existing] if isinstance(existing, list) else ([str(existing)] if existing else [])
+        result["detail"] = base + [note]
+        return result
     if not tail:
         return result
     detail = [str(p) for entry in tail for p in entry[:2]]
@@ -3337,15 +3344,15 @@ def _gateway_owner_record(path):
 
 def _gateway_owner_stale(home):
     """The older of two disagreeing owner records is stale, not a second gateway."""
-    pid_record = _gateway_owner_record(os.path.join(home, "gateway.pid"))
-    lock_record = _gateway_owner_record(os.path.join(home, "gateway.lock"))
+    pid_record = _gateway_owner_record(os.path.join(home, constants.GATEWAY_PID_FILENAME))
+    lock_record = _gateway_owner_record(os.path.join(home, constants.GATEWAY_LOCK_FILENAME))
     if not pid_record or not lock_record or pid_record[0] == lock_record[0]:
         return None
     pid_start, lock_start = pid_record[1], lock_record[1]
     if pid_start is None or lock_start is None or pid_start >= lock_start:
         return None
     try:
-        state = json.loads(pathlib.Path(os.path.join(home, "gateway_state.json")).read_text(encoding="utf-8"))
+        state = json.loads(pathlib.Path(os.path.join(home, constants.GATEWAY_STATE_FILENAME)).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return None
     if not isinstance(state, dict) or state.get("pid") != pid_record[0]:
@@ -3402,8 +3409,8 @@ def check_gateway_health():
         return result
     pid_record, lock_record = owner_stale
     detail = [
-        f"{os.path.join(home, 'gateway.pid')} -> pid={pid_record[0]} start_time={pid_record[1]}",
-        f"{os.path.join(home, 'gateway.lock')} -> pid={lock_record[0]} start_time={lock_record[1]}",
+        f"{os.path.join(home, constants.GATEWAY_PID_FILENAME)} -> pid={pid_record[0]} start_time={pid_record[1]}",
+        f"{os.path.join(home, constants.GATEWAY_LOCK_FILENAME)} -> pid={lock_record[0]} start_time={lock_record[1]}",
         f"log audit: {result.get('status')} — {result.get('reason')}",
     ]
     log_detail = result.get("detail")
