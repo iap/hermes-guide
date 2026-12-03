@@ -1,7 +1,7 @@
 ---
 name: diagnosing-gateway
 description: Diagnose Hermes gateway and messaging platform issues — bot not responding, platform allowlist confusion, token validation, gateway connectivity, and multi-platform setup.
-version: 1.1.12
+version: 1.1.13
 metadata:
   hermes:
     tags: [hermes, gateway, messaging, troubleshooting]
@@ -66,6 +66,19 @@ hermes guide gateway
 
 `hermes guide gateway` (`check_gateway_health`) reports the last disconnect reason, message count, and whether a >20s blocking call aligns within 120s. Alignment is correlation, not proof of which thread was executing or that the event loop stalled — gateway turns run in an executor thread, so a slow provider call or large input alone does not establish a loop stall; require independent stall evidence before attributing the disconnect to it. Fix: shrink the delegate context and retry (smaller contexts shorten child work and API cost), avoid free-tier auxiliary chains (429 rate limits add seconds), and `hermes gateway restart` only after the blocking call clears. Do not raise delegate timeouts to compensate — a hung child keeps the dead connection held. See `diagnosing-runtime` § Step 7 for delegate budgets.
 
+## 3c. `Gateway connection timed out; no local fallback`
+
+A thin client (`hermes` TUI or chat) prints this after roughly 90 seconds. There is no local model fallback by design: the client must attach to the host gateway. Upstream raises this as `GatewayClientError` at `hermes_cli/gateway_connection.py:238`, while the owner-start runway may stretch to `MAX_ADAPTIVE_TIMEOUT` (`hermes_cli/gateway_runtime_progress.py:25`, 300s) — the client deadline expires first when owner discovery stalls.
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| Timeout on every launch; gateway log says it already serves the profile | `gateway.pid` and `gateway_state.json` name an older PID than `gateway.lock`; upstream `_owner_pid` (`hermes_cli/gateway_runtime.py::_owner_pid`) rejects a recycled PID by its start time | `hermes guide gateway` reports `GATEWAY_OWNER_STALE` only when state names the older PID too; fix with `hermes gateway restart` for that profile, then re-run the check. A mismatch where state already names the lock PID is tolerated — investigate separately. |
+| `Another gateway instance is already running` and `did not publish a host record` in `$HERMES_HOME/logs/errors.log` | Duplicate supervisors (launchd plus a manual process supervisor) racing for the host lock | Stop the extra supervisor; resolve the affected profile with `hermes config path`, then run `hermes -p <profile> gateway restart` (omit `-p` for the default profile). Confirm one PID with `hermes gateway status` for that profile. |
+| Timeout while control-socket identify or session-ticket queries repeat | Stale `gateway.sock` with no owning process; `hermes_cli/gateway_client.py::private_control_query` cannot mint a ticket | `hermes gateway restart` to republish the socket, then verify with `hermes gateway status --deep --full` |
+| Every launch also warns `install out of sync` or `source update could not be finished automatically (6 attempts)` | PM node/npm/pnpm/venv drift; on macOS < 13 keep the node pin and do not let a full update re-resolve it | `hermes pm doctor` first, then the pin-safe repair in `diagnosing-update`; this drift alone does not cause the 90s timeout |
+
+The owner records are JSON under the resolved `$HERMES_HOME`: `gateway.pid`, `gateway.lock` and `gateway_state.json`. Compare `pid` and `start_time`: it is a same-host process-start fingerprint, not a portable timestamp. On Linux it is `/proc/<pid>/stat` field 22 (clock ticks since boot); on macOS and Windows it is `psutil` epoch seconds quantized to centiseconds (`gateway/status.py::_get_process_start_time` at `30bff5e`). The two sources are never mixed on one host, so comparing their values needs no unit conversion. `hermes guide gateway` reports `GATEWAY_OWNER_STALE` only when `gateway.pid` has both a smaller `start_time` and a different PID than `gateway.lock`, **and** `gateway_state.json` also names that older PID. If state already names the lock PID, upstream tolerates the legacy record; treat the timeout as a different failure (duplicate supervisor or stale control socket). Do not delete any owner file while a gateway is running — `hermes gateway restart` republishes them. Verify with `hermes guide gateway` and `hermes gateway status`; one PID and no `GATEWAY_OWNER_STALE` is the pass condition.
+
 ## 4. Localization workflow
 
 1. `hermes gateway status` — verify gateway is running and platforms connected.
@@ -129,3 +142,5 @@ Run `hermes gateway start` to start the gateway, then verify with `hermes gatewa
 - `hermes_cli/platforms/` — platform-specific adapters
 
 *Facts re-verified 2026-11-06 against the installed Hermes (v0.22.5, `tui_gateway/ws.py` per-connection task reads, `gateway_client` websocket defaults; `hermes logs` keepalive signature) and this repo's `check_gateway_health` in `checks.py`; earlier verification 2026-09-28 against upstream source at commit `cedf4a3d78675283fa93e4e6ea2d6212bf414667` (`hermes_cli/gateway.py`, `hermes_cli/platforms/`). Connectors section verified 2026-10-15 against the installed CLI (`hermes connectors`: list/accounts/connect/rename/disconnect). Re-verify before reuse.*
+
+*Facts re-verified 2026-12-03 against upstream revision `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: in `hermes_cli/gateway_connection.py` the 90s wait raises `GatewayClientError`; `hermes_cli/gateway_runtime_progress.py` sets `MAX_ADAPTIVE_TIMEOUT` to 300.0; the `_owner_pid` function in `hermes_cli/gateway_runtime.py` falls through from a stale `gateway.pid` to `gateway.lock` and rejects a recycled PID by start time; the `private_control_query` function in `hermes_cli/gateway_client.py` handles the control-socket ticket query. The duplicate-owner log line was observed on the local host at v0.23.2+63.gd61cb27.dirty and is not verified at the pinned revision.*

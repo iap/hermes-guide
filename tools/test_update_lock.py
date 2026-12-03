@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,25 @@ def _home_with_lock(content: str | None) -> str:
 
 def _home_without_install() -> str:
     return tempfile.mkdtemp()
+
+
+def _write_tail(home, install_id, pending, attempts):
+    install = os.path.join(home, "installs", install_id)
+    os.makedirs(install, exist_ok=True)
+    if pending:
+        with open(os.path.join(install, "source-completion-pending"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("")
+    if attempts is not None:
+        with open(os.path.join(install, "source-completion-attempts"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(attempts)
+
+
+def _home_with_tail(pending=True, attempts="6") -> str:
+    td = _home_with_lock(None)
+    _write_tail(td, "aa03cbec179cdd8e", pending, attempts)
+    return td
 
 
 def _hold_lock(path: str):
@@ -329,6 +349,146 @@ def test_windows_probe_never_raises():
         assert result in (False, None), result
 
 
+def test_backed_off_tail_is_broken():
+    checks = _load_checks()
+    home = _home_with_tail()
+    checks._hermes_home = lambda: home
+    result = checks.check_update_lock()
+    assert result["status"] == "broken", result
+    assert result["id"] == "UPDATE_TAIL_PENDING", result
+    assert any("source-completion-pending" in str(d) for d in result["detail"]), result
+    marker = os.path.join(home, "installs", "aa03cbec179cdd8e", "source-completion-pending")
+    assert os.path.exists(marker), "check must never delete the marker"
+
+
+def test_tail_below_cap_does_not_override_lock_audit():
+    checks = _load_checks()
+    checks._hermes_home = lambda: _home_with_tail(attempts="2")
+    result = checks.check_update_lock()
+    assert result["status"] == "healthy", result
+
+
+def test_malformed_attempts_never_crash():
+    checks = _load_checks()
+    checks._hermes_home = lambda: _home_with_tail(attempts="not-a-number")
+    result = checks.check_update_lock()
+    assert result["status"] == "healthy", result
+
+
+def test_attempts_without_marker_falls_through():
+    checks = _load_checks()
+    checks._hermes_home = lambda: _home_with_tail(pending=False, attempts="6")
+    result = checks.check_update_lock()
+    assert result["status"] == "healthy", result
+
+
+def test_cross_install_attempts_do_not_qualify():
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    _write_tail(home, "low", True, "2")
+    _write_tail(home, "high", False, "6")
+    checks._hermes_home = lambda: home
+    result = checks.check_update_lock()
+    assert result["status"] == "healthy", result
+
+
+def test_capped_tail_keeps_held_lock_visible():
+    checks = _load_checks()
+    home = _home_with_tail()
+    path = os.path.join(home, "hermes-agent", ".git", "hermes-update.lock")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"{_dead_pid()}\n1792133081\n")
+    release = _hold_lock(path)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        release()
+    assert result["id"] == "UPDATE_TAIL_PENDING", result
+    assert "wedges" in " ".join(str(d) for d in result["detail"]), result
+    assert "do not remove" in " ".join(str(d) for d in result["detail"]), result
+
+
+def test_unreadable_install_dir_keeps_lock_audit():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    installs = os.path.join(home, "installs")
+    os.makedirs(installs)
+    os.chmod(installs, 0)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        os.chmod(installs, 0o755)
+    assert result["status"] == "healthy", result
+    assert any("could not be inspected" in str(d) for d in (result["detail"] or [])), result
+
+
+def test_unreadable_child_dir_keeps_lock_audit():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    install = os.path.join(home, "installs", "aa03cbec179cdd8e")
+    os.makedirs(install)
+    with open(os.path.join(install, "source-completion-pending"), "w", encoding="utf-8"):
+        pass
+    os.chmod(install, 0)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        os.chmod(install, 0o755)
+    assert result["status"] == "healthy", result
+    assert any("could not be inspected" in str(d) for d in (result["detail"] or [])), result
+
+
+def test_capped_tail_survives_unreadable_sibling():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    _write_tail(home, "aa", True, "6")
+    sibling = os.path.join(home, "installs", "zz")
+    os.makedirs(sibling)
+    os.chmod(sibling, 0)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        os.chmod(sibling, 0o755)
+    assert result["id"] == "UPDATE_TAIL_PENDING", result
+    assert any("source-completion-pending" in str(d) for d in result["detail"]), result
+    assert any("could not be inspected" in str(d) for d in result["detail"]), result
+
+
+def test_fifo_attempts_file_does_not_block():
+    if os.name == "nt" or not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    install = os.path.join(home, "installs", "fifo")
+    os.makedirs(install)
+    with open(os.path.join(install, "source-completion-pending"), "w", encoding="utf-8"):
+        pass
+    os.mkfifo(os.path.join(install, "source-completion-attempts"))
+
+    def _timeout(*_):
+        raise AssertionError("check blocked on a FIFO")
+
+    prior = signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(5)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prior)
+    assert result["status"] == "healthy", result
+
+
 def test_update_label_registered():
     checks = _load_checks()
     assert "update" in checks.labels()
@@ -355,6 +515,16 @@ def main() -> int:
         test_nonpositive_pid_is_unknown,
         test_huge_pid_is_unknown_not_crash,
         test_windows_probe_never_raises,
+        test_backed_off_tail_is_broken,
+        test_tail_below_cap_does_not_override_lock_audit,
+        test_malformed_attempts_never_crash,
+        test_attempts_without_marker_falls_through,
+        test_cross_install_attempts_do_not_qualify,
+        test_capped_tail_keeps_held_lock_visible,
+        test_unreadable_install_dir_keeps_lock_audit,
+        test_unreadable_child_dir_keeps_lock_audit,
+        test_capped_tail_survives_unreadable_sibling,
+        test_fifo_attempts_file_does_not_block,
         test_update_label_registered,
     ]
     failed = 0

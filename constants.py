@@ -19,6 +19,9 @@ __all__ = [
     "CREDENTIAL_POOL_CUSTOM_PREFIX",
     "CREDENTIAL_POOL_SIBLING_START",
     "FOREIGN_MCP_KEYS",
+    "GATEWAY_LOCK_FILENAME",
+    "GATEWAY_PID_FILENAME",
+    "GATEWAY_STATE_FILENAME",
     "HOOKS_ALLOWLIST_FILENAME",
     "HOOKS_DOCTOR_HEALTHY_SUMMARY",
     "HOOKS_DOCTOR_MARKER_RE",
@@ -39,6 +42,9 @@ __all__ = [
     "SKILL_FOR_SCOPE",
     "SKILL_PLATFORMS_KEY",
     "SKILL_SUPPORT_DIRS",
+    "UPDATE_TAIL_ATTEMPTS_FILENAME",
+    "UPDATE_TAIL_MAX_ATTEMPTS",
+    "UPDATE_TAIL_PENDING_FILENAME",
     "USER_CHAR_LIMIT_DEFAULT",
 ]
 
@@ -201,3 +207,13 @@ MEMORY_NEAR_DUP_ENTRY_CAP = 400
 # section).
 CREDENTIAL_POOL_SIBLING_START = 2
 CREDENTIAL_POOL_CUSTOM_PREFIX = "custom:"
+
+# Gateway owner records written by the installed Hermes (read-only here).
+GATEWAY_PID_FILENAME = "gateway.pid"
+GATEWAY_LOCK_FILENAME = "gateway.lock"
+GATEWAY_STATE_FILENAME = "gateway_state.json"
+
+# Update completion-tail markers and the backoff cap (hermes_cli/venv_sync.py).
+UPDATE_TAIL_PENDING_FILENAME = "source-completion-pending"
+UPDATE_TAIL_ATTEMPTS_FILENAME = "source-completion-attempts"
+UPDATE_TAIL_MAX_ATTEMPTS = 6

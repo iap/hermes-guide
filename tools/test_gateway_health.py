@@ -49,6 +49,17 @@ def _home_with_log(lines: list[str] | None) -> str:
     return td
 
 
+def _home_with_owner(pid_record, lock_record, state_pid=None) -> str:
+    td = tempfile.mkdtemp()
+    for name, record in (("gateway.pid", pid_record), ("gateway.lock", lock_record)):
+        with open(os.path.join(td, name), "w", encoding="utf-8") as fh:
+            fh.write(record)
+    if state_pid is not None:
+        with open(os.path.join(td, "gateway_state.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"pid": %d, "gateway_state": "running"}' % state_pid)
+    return td
+
+
 def main() -> int:
     checks = _load_checks()
     failures: list[str] = []
@@ -191,6 +202,90 @@ def main() -> int:
     ])
     if old.get("status") != "informational":
         failures.append(f"old disconnect expected informational, got {old}")
+
+    # 9. Stale owner record: gateway.pid names an older PID than gateway.lock.
+    stale_home = _home_with_owner(
+        '{"pid": 794, "start_time": 179571626680}',
+        '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=794,
+    )
+    with patch.object(checks, "_hermes_home", return_value=stale_home):
+        stale = checks.check_gateway_health()
+    if stale.get("status") != "broken" or stale.get("id") != "GATEWAY_OWNER_STALE":
+        failures.append(f"stale owner expected broken GATEWAY_OWNER_STALE, got {stale}")
+    detail = stale.get("detail") or []
+    if not any("gateway.pid" in str(d) and "794" in str(d) for d in detail):
+        failures.append(f"stale owner missing pid record detail: {detail}")
+    if not any("gateway.lock" in str(d) and "1582" in str(d) for d in detail):
+        failures.append(f"stale owner missing lock record detail: {detail}")
+
+    # 9a. A stale pid record the state file does not use is tolerated upstream.
+    tolerated_home = _home_with_owner(
+        '{"pid": 794, "start_time": 179571626680}',
+        '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=1582,
+    )
+    with patch.object(checks, "_hermes_home", return_value=tolerated_home):
+        tolerated = checks.check_gateway_health()
+    if tolerated.get("status") != "healthy":
+        failures.append(f"tolerated stale pid expected healthy, got {tolerated}")
+
+    # 9b. Agreeing PIDs are not a stale owner; log rules still decide.
+    agreeing_home = _home_with_owner(
+        '{"pid": 1582, "start_time": 179571626680}',
+        '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=1582,
+    )
+    with patch.object(checks, "_hermes_home", return_value=agreeing_home):
+        agreeing = checks.check_gateway_health()
+    if agreeing.get("status") != "healthy":
+        failures.append(f"agreeing owner expected healthy (no log), got {agreeing}")
+
+    # 9c. A newer pid record is a transition, not a stale record.
+    newer_home = _home_with_owner(
+        '{"pid": 794, "start_time": 179622469699}',
+        '{"pid": 1582, "start_time": 179571626680}',
+        state_pid=794,
+    )
+    with patch.object(checks, "_hermes_home", return_value=newer_home):
+        newer = checks.check_gateway_health()
+    if newer.get("status") != "healthy":
+        failures.append(f"newer pid record must not be stale, got {newer}")
+
+    # 9d. Malformed or bare-PID records never crash the check.
+    bare_home = _home_with_owner("1582", "not json")
+    with patch.object(checks, "_hermes_home", return_value=bare_home):
+        bare = checks.check_gateway_health()
+    if bare.get("status") != "healthy":
+        failures.append(f"bare/malformed owner records expected healthy, got {bare}")
+
+    # 9e. Stale owner and a log failure: both visible in one envelope.
+    both_home = _home_with_owner(
+        '{"pid": 794, "start_time": 179571626680}',
+        '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=794,
+    )
+    os.makedirs(os.path.join(both_home, "logs"))
+    with open(os.path.join(both_home, "logs", "agent.log"), "w", encoding="utf-8") as fh:
+        fh.write(ts_line(1, "INFO tui_gateway.ws: ws closed peer=x reason=receive_failed messages=7"))
+    with patch.object(checks, "_hermes_home", return_value=both_home):
+        both = checks.check_gateway_health()
+    if both.get("id") != "GATEWAY_OWNER_STALE":
+        failures.append(f"stale owner + log failure expected GATEWAY_OWNER_STALE, got {both}")
+    both_detail = " ".join(str(d) for d in (both.get("detail") or []))
+    if "log audit:" not in both_detail or "receive_failed" not in both_detail:
+        failures.append(f"stale owner envelope hid log evidence: {both_detail}")
+
+    # 9f. A record without start_time cannot be proven older.
+    bare_start_home = _home_with_owner(
+        "794",
+        '{"pid": 1582, "start_time": 179622469699}',
+        state_pid=794,
+    )
+    with patch.object(checks, "_hermes_home", return_value=bare_start_home):
+        bare_start = checks.check_gateway_health()
+    if bare_start.get("status") != "healthy":
+        failures.append(f"record without start_time must not be guessed stale, got {bare_start}")
 
     if failures:
         print("FAIL:")
