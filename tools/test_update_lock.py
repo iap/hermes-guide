@@ -445,6 +445,25 @@ def test_unreadable_child_dir_keeps_lock_audit():
     assert any("could not be inspected" in str(d) for d in (result["detail"] or [])), result
 
 
+def test_capped_tail_survives_unreadable_sibling():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    _write_tail(home, "aa", True, "6")
+    sibling = os.path.join(home, "installs", "zz")
+    os.makedirs(sibling)
+    os.chmod(sibling, 0)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        os.chmod(sibling, 0o755)
+    assert result["id"] == "UPDATE_TAIL_PENDING", result
+    assert any("source-completion-pending" in str(d) for d in result["detail"]), result
+    assert any("could not be inspected" in str(d) for d in result["detail"]), result
+
+
 def test_fifo_attempts_file_does_not_block():
     if os.name == "nt" or not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"):
         return
@@ -504,6 +523,7 @@ def main() -> int:
         test_capped_tail_keeps_held_lock_visible,
         test_unreadable_install_dir_keeps_lock_audit,
         test_unreadable_child_dir_keeps_lock_audit,
+        test_capped_tail_survives_unreadable_sibling,
         test_fifo_attempts_file_does_not_block,
         test_update_label_registered,
     ]

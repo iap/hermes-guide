@@ -2716,6 +2716,7 @@ def _update_tail_state(home):
         children = sorted(p for p in installs.iterdir() if p.is_dir())
     except OSError as exc:
         return qualified, str(exc)
+    scan_error = None
     for install in children:
         marker = install / constants.UPDATE_TAIL_PENDING_FILENAME
         attempts_file = install / constants.UPDATE_TAIL_ATTEMPTS_FILENAME
@@ -2724,12 +2725,13 @@ def _update_tail_state(home):
                 continue
             attempts = int(attempts_file.read_text(encoding="utf-8").strip())
         except OSError as exc:
-            return qualified, str(exc)
+            scan_error = scan_error or str(exc)
+            continue
         except ValueError:
             continue
         if attempts >= constants.UPDATE_TAIL_MAX_ATTEMPTS:
             qualified.append((marker, attempts_file, attempts))
-    return qualified, None
+    return qualified, scan_error
 
 
 def check_update_lock():
@@ -2744,15 +2746,16 @@ def check_update_lock():
         }
     tail, scan_error = _update_tail_state(home)
     result = _check_update_lock_only(home)
+    notes = []
     if scan_error is not None:
-        note = f"update tail markers could not be inspected: {scan_error}"
-        existing = result.get("detail")
-        base = [str(d) for d in existing] if isinstance(existing, list) else ([str(existing)] if existing else [])
-        result["detail"] = base + [note]
-        return result
+        notes.append(f"update tail markers could not be inspected: {scan_error}")
     if not tail:
+        if notes:
+            existing = result.get("detail")
+            base = [str(d) for d in existing] if isinstance(existing, list) else ([str(existing)] if existing else [])
+            result["detail"] = base + notes
         return result
-    detail = [str(p) for entry in tail for p in entry[:2]]
+    detail = [str(p) for entry in tail for p in entry[:2]] + notes
     detail.append(f"lock audit: {result.get('status')} — {result.get('reason')}")
     lock_detail = result.get("detail")
     if lock_detail is not None:
