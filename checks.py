@@ -2719,11 +2719,13 @@ def _update_tail_state(home):
     for install in children:
         marker = install / constants.UPDATE_TAIL_PENDING_FILENAME
         attempts_file = install / constants.UPDATE_TAIL_ATTEMPTS_FILENAME
-        if not marker.is_file() or not attempts_file.is_file():
-            continue
         try:
+            if not marker.is_file() or not attempts_file.is_file():
+                continue
             attempts = int(attempts_file.read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
+        except OSError as exc:
+            return qualified, str(exc)
+        except ValueError:
             continue
         if attempts >= constants.UPDATE_TAIL_MAX_ATTEMPTS:
             qualified.append((marker, attempts_file, attempts))

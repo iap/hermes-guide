@@ -426,6 +426,25 @@ def test_unreadable_install_dir_keeps_lock_audit():
     assert any("could not be inspected" in str(d) for d in (result["detail"] or [])), result
 
 
+def test_unreadable_child_dir_keeps_lock_audit():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    checks = _load_checks()
+    home = _home_with_lock(None)
+    install = os.path.join(home, "installs", "aa03cbec179cdd8e")
+    os.makedirs(install)
+    with open(os.path.join(install, "source-completion-pending"), "w", encoding="utf-8"):
+        pass
+    os.chmod(install, 0)
+    try:
+        checks._hermes_home = lambda: home
+        result = checks.check_update_lock()
+    finally:
+        os.chmod(install, 0o755)
+    assert result["status"] == "healthy", result
+    assert any("could not be inspected" in str(d) for d in (result["detail"] or [])), result
+
+
 def test_fifo_attempts_file_does_not_block():
     if os.name == "nt" or not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"):
         return
@@ -438,7 +457,7 @@ def test_fifo_attempts_file_does_not_block():
     os.mkfifo(os.path.join(install, "source-completion-attempts"))
 
     def _timeout(*_):
-        raise TimeoutError("check blocked on a FIFO")
+        raise AssertionError("check blocked on a FIFO")
 
     prior = signal.signal(signal.SIGALRM, _timeout)
     signal.alarm(5)
@@ -484,6 +503,7 @@ def main() -> int:
         test_cross_install_attempts_do_not_qualify,
         test_capped_tail_keeps_held_lock_visible,
         test_unreadable_install_dir_keeps_lock_audit,
+        test_unreadable_child_dir_keeps_lock_audit,
         test_fifo_attempts_file_does_not_block,
         test_update_label_registered,
     ]
