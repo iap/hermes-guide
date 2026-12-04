@@ -2,6 +2,16 @@
 
 All notable changes to hermes-guide are documented here.
 
+## v0.10.2 (2026-12-03)
+
+### Features
+
+- **checks**: detect stale gateway owners and update-tail backoff ([#527](https://github.com/iap/hermes-guide/pull/527))
+
+### Documentation
+
+- **skills**: clarify provider rate-limit scope ([#524](https://github.com/iap/hermes-guide/pull/524))
+
 ## v0.10.1 (2026-11-27)
 
 ### Features
