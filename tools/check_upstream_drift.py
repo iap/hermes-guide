@@ -74,18 +74,18 @@ import constants  # noqa: E402  (repo-root single source of truth)
 # Facts that drift across Hermes versions. Each tuple: (label, upstream path,
 # extraction regex with one capture group, the hermes-guide constant asserting
 # ground truth). The watched files above cover *schema* drift; this covers *fact*
-# drift in files we intentionally do not watch whole (mcp_tool*.py, config.py).
+# drift in files we intentionally do not watch whole (tools/mcp/, config.py).
 #
-# Paths/patterns are anchored to upstream MAIN: the 2026-09 refactor split
-# tools/mcp_tool.py into mcp_tool_*.py siblings (tools/mcp_tool_schema.py now
-# defines MCP_TOOL_NAME_PREFIX, tools/mcp_tool_common.py the tool-call timeout),
-# so each fact targets the file that defines it there.
+# Paths/patterns are anchored to upstream MAIN: the 2026-11 refactor moved the
+# MCP client into the tools/mcp/ package (tools/mcp/schema.py now defines
+# MCP_TOOL_NAME_PREFIX, tools/mcp/models.py the tool-call and connect
+# timeouts), so each fact targets the file that defines it there.
 DRIFT_FACTS = [
-    ("MCP tool-name prefix", "tools/mcp_tool_schema.py",
+    ("MCP tool-name prefix", "tools/mcp/schema.py",
      r'MCP_TOOL_NAME_PREFIX\s*=\s*"([^"]+)"', constants.MCP_TOOL_NAME_PREFIX),
-    ("MCP per-tool-call timeout default (s)", "tools/mcp_tool_common.py",
+    ("MCP per-tool-call timeout default (s)", "tools/mcp/models.py",
      r'_DEFAULT_TOOL_TIMEOUT\s*=\s*(\d+)', str(constants.MCP_TIMEOUT_DEFAULT)),
-    ("MCP connect_timeout default (s)", "tools/mcp_tool.py",
+    ("MCP connect_timeout default (s)", "tools/mcp/models.py",
      r'_DEFAULT_CONNECT_TIMEOUT\s*=\s*(\d+)', str(constants.MCP_CONNECT_TIMEOUT_DEFAULT)),
     ("MCP config key", "hermes_cli/config.py",
      r'"(mcp_servers)"', constants.CONFIG_MCP_SERVERS),
