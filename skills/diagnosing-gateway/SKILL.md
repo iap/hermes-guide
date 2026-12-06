@@ -1,7 +1,7 @@
 ---
 name: diagnosing-gateway
 description: Diagnose Hermes gateway and messaging platform issues — bot not responding, platform allowlist confusion, token validation, gateway connectivity, and multi-platform setup.
-version: 1.1.13
+version: 1.1.14
 metadata:
   hermes:
     tags: [hermes, gateway, messaging, troubleshooting]
@@ -68,7 +68,7 @@ hermes guide gateway
 
 ## 3c. `Gateway connection timed out; no local fallback`
 
-A thin client (`hermes` TUI or chat) prints this after roughly 90 seconds. There is no local model fallback by design: the client must attach to the host gateway. Upstream raises this as `GatewayClientError` at `hermes_cli/gateway_connection.py:238`, while the owner-start runway may stretch to `MAX_ADAPTIVE_TIMEOUT` (`hermes_cli/gateway_runtime_progress.py:25`, 300s) — the client deadline expires first when owner discovery stalls.
+A thin client (`hermes` TUI or chat) prints this after roughly 90 seconds. There is no local model fallback by design: the client must attach to the host gateway. Upstream raises this as `GatewayClientError` at `hermes_cli/gateway_connection.py:318`, while the owner-start runway may stretch to `MAX_ADAPTIVE_TIMEOUT` (`hermes_cli/gateway_runtime_progress.py:25`, 300s) — the client deadline expires first when owner discovery stalls.
 
 | Symptom | Likely cause | Action |
 |---|---|---|
@@ -143,4 +143,4 @@ Run `hermes gateway start` to start the gateway, then verify with `hermes gatewa
 
 *Facts re-verified 2026-11-06 against the installed Hermes (v0.22.5, `tui_gateway/ws.py` per-connection task reads, `gateway_client` websocket defaults; `hermes logs` keepalive signature) and this repo's `check_gateway_health` in `checks.py`; earlier verification 2026-09-28 against upstream source at commit `cedf4a3d78675283fa93e4e6ea2d6212bf414667` (`hermes_cli/gateway.py`, `hermes_cli/platforms/`). Connectors section verified 2026-10-15 against the installed CLI (`hermes connectors`: list/accounts/connect/rename/disconnect). Re-verify before reuse.*
 
-*Facts re-verified 2026-12-03 against upstream revision `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: in `hermes_cli/gateway_connection.py` the 90s wait raises `GatewayClientError`; `hermes_cli/gateway_runtime_progress.py` sets `MAX_ADAPTIVE_TIMEOUT` to 300.0; the `_owner_pid` function in `hermes_cli/gateway_runtime.py` falls through from a stale `gateway.pid` to `gateway.lock` and rejects a recycled PID by start time; the `private_control_query` function in `hermes_cli/gateway_client.py` handles the control-socket ticket query. The duplicate-owner log line was observed on the local host at v0.23.2+63.gd61cb27.dirty and is not verified at the pinned revision.*
+*Facts re-verified 2026-12-03 against upstream revision `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: in `hermes_cli/gateway_connection.py` the 90s wait raises `GatewayClientError`; `hermes_cli/gateway_runtime_progress.py` sets `MAX_ADAPTIVE_TIMEOUT` to 300.0; the `_owner_pid` function in `hermes_cli/gateway_runtime.py` falls through from a stale `gateway.pid` to `gateway.lock` and rejects a recycled PID by start time; the `private_control_query` function in `hermes_cli/gateway_client.py` handles the control-socket ticket query. The duplicate-owner log line was observed on the local host at v0.23.2+63.gd61cb27.dirty and is not verified at the pinned revision. Re-verified 2026-12-06 at `900453ec`: the timeout raise is at `hermes_cli/gateway_connection.py:318` (moved from 238).*

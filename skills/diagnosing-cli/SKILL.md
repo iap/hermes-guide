@@ -1,7 +1,7 @@
 ---
 name: diagnosing-cli
 description: "Diagnose and fix Hermes Agent classic CLI issues (prompt_toolkit REPL, cli.py HermesCLI): rendering artifacts, themes/skins, busy indicators, encoding, and launch/resume. Use for hermes --cli, piped input, and the classic spinner."
-version: 1.0.0
+version: 1.0.1
 metadata:
   hermes:
     tags: [hermes, cli, prompt_toolkit, windows, troubleshooting, diagnosing]
@@ -79,12 +79,12 @@ the gateway owner over websocket JSON-RPC via
 
 The spinner thread is `hermes_cli/cli_tui_mixin.py::_tui_spinner_loop`
 (line 412). It calls `monitor.tick()`
-(`hermes_cli/cli_subagent_monitor.py::tick`, line 127), which calls `refresh`
+(`hermes_cli/cli_subagent_monitor.py::tick`, line 125), which calls `refresh`
 (`hermes_cli/cli_subagent_monitor.py::refresh`, line 83), which calls
-`subagent_rows` (`hermes_cli/gateway_tools.py::subagent_rows`, line 154). That
+`subagent_rows` (`hermes_cli/gateway_tools.py::subagent_rows`, line 144). That
 method calls `connection.call`
-(`hermes_cli/gateway_connection.py::call`, line 401), which calls `call_tagged`
-(`hermes_cli/gateway_connection.py::call_tagged`, line 497), which waits on
+(`hermes_cli/gateway_connection.py::call`, line 499), which calls `call_tagged`
+(`hermes_cli/gateway_connection.py::call_tagged`, line 582), which waits on
 `future.result`. The send itself is `connection.call("subagent.list", timeout=5)`.
 
 Track this path by symbol, not by line number. Every number here is pinned to
@@ -99,7 +99,7 @@ whichever checkout is failing.
 
 A gateway websocket that times out on keepalive raises
 `websockets.exceptions.ConnectionClosedError`. The path leaks it
-raw: `rpc` awaits `websocket.send` at `hermes_cli/gateway_client.py:219`
+raw: `rpc` awaits `websocket.send` at `hermes_cli/gateway_client.py:248`
 with no conversion, `call_tagged` only converts `TimeoutError`,
 and `subagent_rows` only catches `GatewayClientError` and
 `RuntimeError`. `ConnectionClosedError` is neither, so the
@@ -248,4 +248,4 @@ Run `/indicator ascii` in the classic CLI for an immediate fix, then persist by 
 
 ---
 
-*Facts re-verified 2026-11-09 against upstream source at commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (skin_engine.py, config_defaults.py, stdio.py, gateway.py, hermes_cli/cli_tui_mixin.py, hermes_cli/update_cmd.py, hermes_cli/doctor_platform.py, hermes_cli/active_sessions.py, hermes_cli/cli_voice_mixin.py), upstream docs (installation.md), the issue tracker (classic CLI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741). Classic CLI gateway path verified 2026-11-09 against the runtime checkout (`cli.py` HermesCLI, `gateway_agent.py`, `gateway_connection.py`, `gateway_client.py`): classic CLI is gateway-backed, and the spinner path is `cli_tui_mixin.py` through to `gateway_client.py` `rpc`. Cursor/VS Code spinner-flood playbook carried from diagnosing-cli-tui, re-verified 2026-11-06 against commit `9bda154d`. Split from diagnosing-cli-tui (#467, #468, #469); POSIX procedure expanded from the Windows baseline only where the source paths are the same. Re-verify before reuse.*
+*Facts re-verified 2026-11-09 against upstream source at commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (skin_engine.py, config_defaults.py, stdio.py, gateway.py, hermes_cli/cli_tui_mixin.py, hermes_cli/update_cmd.py, hermes_cli/doctor_platform.py, hermes_cli/active_sessions.py, hermes_cli/cli_voice_mixin.py), upstream docs (installation.md), the issue tracker (classic CLI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741). Classic CLI gateway path verified 2026-11-09 against the runtime checkout (`cli.py` HermesCLI, `gateway_agent.py`, `gateway_connection.py`, `gateway_client.py`): classic CLI is gateway-backed, and the spinner path is `cli_tui_mixin.py` through to `gateway_client.py` `rpc`. Cursor/VS Code spinner-flood playbook carried from diagnosing-cli-tui, re-verified 2026-11-06 against commit `9bda154d`. Split from diagnosing-cli-tui (#467, #468, #469); POSIX procedure expanded from the Windows baseline only where the source paths are the same. Re-verified 2026-12-06 against upstream main `900453ec`: line numbers refreshed (tick 125, `subagent_rows` 144, `call` 499, `call_tagged` 582, `rpc` websocket.send 248). Re-verify before reuse.*

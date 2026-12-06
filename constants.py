@@ -86,10 +86,12 @@ MCP_HTTP_KEY = "url"
 
 # MCP facts that drift across Hermes versions. Verified 2026-09 against Hermes
 # v0.21.0 (commit 63279301). Upstream sources: tools/mcp_tool.py through
-# v2026.8.31; after the 2026-09 refactor, tools/mcp_tool_schema.py (prefix) and
-# tools/mcp_tool_common.py (tool-call timeout). These are checked against
-# upstream main by tools/check_upstream_drift.py (DRIFT_FACTS) — update them
-# here and in skills/diagnosing-mcp/SKILL.md together when they change upstream.
+# v2026.8.31; after the 2026-09 split, the mcp_tool_*.py siblings; since the
+# 2026-11 refactor, the tools/mcp/ package (tools/mcp/schema.py for the prefix,
+# tools/mcp/models.py for the tool-call and connect timeouts). These are
+# checked against upstream main by tools/check_upstream_drift.py (DRIFT_FACTS)
+# — update them here and in skills/diagnosing-mcp/SKILL.md together when they
+# change upstream.
 MCP_TOOL_NAME_PREFIX = "mcp__"       # native MCP tool-name prefix: mcp__<server>__<tool>
 MCP_TIMEOUT_DEFAULT = 300            # per-tool-call timeout default, seconds
 MCP_CONNECT_TIMEOUT_DEFAULT = 60     # initial connection timeout default, seconds
