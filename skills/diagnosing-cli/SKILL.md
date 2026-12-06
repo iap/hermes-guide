@@ -88,7 +88,7 @@ method calls `connection.call`
 `future.result`. The send itself is `connection.call("subagent.list", timeout=5)`.
 
 Track this path by symbol, not by line number. Every number here is pinned to
-`.github/upstream-drift.baseline` (commit `84a0301`), and upstream moves them
+`.github/upstream-drift.baseline` (commit `900453ec`), and upstream moves them
 between releases: at the pinned revision
 `hermes_cli/cli_subagent_monitor.py:83` is `def refresh` and `:85` is its
 `subagent_rows` call, while a later revision puts that same `def` at line 80 and
