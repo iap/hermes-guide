@@ -41,13 +41,13 @@ Per-server tool filtering: `tools.include` (whitelist) / `tools.exclude` (blackl
 
 ## 3. Pitfalls (symptom → cause → fix)
 
-1. **Server not listed at all** — YAML syntax error in `config.yaml` drops servers (or the whole file), `enabled: false` skips the server entirely, or the entry was **simply never added**. → **Permanent:** validate YAML, check the entry exists under `mcp_servers:`, set `enabled: true` or remove the field. **Temporary:** `/reload mcp` picks up a corrected config without restarting the session.
+1. **Server not listed at all** — YAML syntax error in `config.yaml` drops servers (or the whole file), `enabled: false` skips the server entirely, or the entry was **simply never added**. → **Permanent:** validate YAML, check the entry exists under `mcp_servers:`, set `enabled: true` or remove the field. **Temporary:** `/reload mcp` (older builds: `/reload-mcp`) picks up a corrected config without restarting the session.
 2. **`command not found` / spawn ENOENT** — `command` is not on PATH. On Windows point at the `.cmd`/`.exe` or use an absolute path; check the PATH the server will actually be spawned with — run `hermes mcp test <name>` to surface the spawn error, and read `hermes logs errors` for details. Note that Hermes's own JS runs on the PM-managed Node, not a system Node, so `node --version` in your shell does not describe the interpreter Hermes uses — it only tells you what a server you launch with a bare `node` would get. When PM reports node missing (or the managed Node cannot execute on the host), point `command` at a working Node directly: resolve the store first (`hermes config path` for the active home; `${HERMES_RUNTIME_DIR}` overrides `$HERMES_HOME/tools` when set), then paste the resolved absolute path (e.g. `.../tools/node-<ver>-<target>/bin/npx` on POSIX, `...\node-<ver>-<target>\npx.cmd` on native Windows — not the `$HERMES_HOME` variable itself) — verify it runs (`<path> --version`) before trusting it. Note `npx` itself shebangs `env node`, so this only helps where `node` also resolves in the spawned environment: if `hermes mcp test` then fails naming `node`, apply the same absolute-path treatment to the interpreter.
 3. **Tools missing** — a `tools.include`/`exclude` filter removed them (include wins), or the server session lacks the capability (resource/prompt wrappers only register when the server supports them), or the server failed to connect so nothing registered. → Run `hermes mcp configure <name>`; check status in `hermes mcp`.
 4. **OAuth never completes** — (a) config edited inside a running session: the version-dependent auto-reload window can interrupt the browser flow → run `hermes mcp login <name>` from a fresh terminal; (b) headless/remote host → use paste-back of the redirect URL, SSH port-forward, or `oauth.redirect_uri` (`tools/mcp_oauth.py`, verified); (c) WAF 403s loopback redirects → check the redirect-host knob **in your version** — verify with `grep -rn redirect_host tools/mcp_oauth*.py` in the installed source before relying on it).
 5. **OAuth login "works" but tool calls time out** — the provider rejects dynamic client registration (Google Drive, Atlassian): `tools/list` succeeds unauthenticated, so login looks fine but no token lands. → Create an OAuth client in the provider console and set `oauth.client_id` / `oauth.client_secret`, then `hermes mcp login <name>`.
 6. **Tool call times out** — slow server startup. → Raise `timeout` / `connect_timeout` on that entry.
-7. **Catalog MCP entry stale after Hermes update** — catalog MCPs never auto-update. → On a build that has retired the catalog, edit the existing `mcp_servers.<name>` entry in place (or add a new one under a new name) and confirm with `hermes mcp list`. Do not re-add an existing name to refresh it: `hermes mcp add` prompts to overwrite before its later prompts, and it has no flags for headers or timeouts, so `hermes_cli/mcp_config.py::_save_mcp_server` replaces the entry and silently drops them; if you must replace it, back the entry up first and restore those fields afterwards. Builds that still ship the catalog can re-run `hermes mcp install <name>` (`hermes mcp catalog` lists what is available) instead. A server running from a local checkout also needs its own update and rebuild per vendor instructions before reloading. An in-session connector install answers with the retirement notice (`tools/connectors/targets.py::INSTALL_RETIRED`).
+7. **Catalog MCP entry stale after Hermes update** — catalog MCPs never auto-update. → On a build that has retired the catalog, edit the existing `mcp_servers.<name>` entry in place (or add a new one under a new name) and confirm with `hermes mcp list`. Do not re-add an existing name to refresh it: `hermes mcp add` prompts to overwrite before its later prompts, and it has no flags for headers or timeouts, so `hermes_cli/mcp_config.py::_save_mcp_server` replaces the entry and silently drops them; if you must replace it, back the entry up first and restore those fields afterwards. Builds that still ship the catalog can re-run `hermes mcp install <name>` (`hermes mcp catalog` lists what is available) instead. If `args` pins a package version, adding the entry under another name does not update it: edit the version in `mcp_servers.<name>.args`, test the server, then reload. A server running from a local checkout also needs its own update and rebuild per vendor instructions before reloading. An in-session connector install answers with the retirement notice (`tools/connectors/targets.py::INSTALL_RETIRED`).
 8. **Claude-Code-style config pasted in** — `mcpServers` JSON or nested `mcp.servers` is not read. → Use top-level `mcp_servers:` in YAML (or install the plugin and run the import):
 
    ```bash
@@ -62,7 +62,7 @@ Per-server tool filtering: `tools.include` (whitelist) / `tools.exclude` (blackl
 2. `hermes mcp` → read the entry's status: absent → pitfall 1; disabled → enable it; present-but-failing → step 3.
 3. Match the failure: ENOENT → 2; timeout → 6; OAuth → 4/5.
 4. Check filters (pitfall 3) before blaming the connection.
-5. Apply the fix, then `/reload mcp` (or restart), and confirm the `mcp__<server>__*` tools appear (`/context`).
+5. Apply the fix, then `/reload mcp` (older builds: `/reload-mcp`) or restart, and confirm the `mcp__<server>__*` tools appear (`/context`).
 6. Re-run the detector: `hermes guide mcp` headless or `/hermes-doctor mcp` in-session; `+` means healthy, `~` means informational, and `x`/`?` means unresolved.
 
 ## Verification
@@ -84,7 +84,7 @@ Fail: server still fails — re-check the pitfall matched in step 3 and re-apply
 ```
 
 Pass: `mcp-<server>` toolset appears with at least one tool. If the entry's `tools.include`/`exclude` filters intentionally remove everything callable (e.g. `tools.include: []`), no toolset is created — by design (section 1) — and its absence is not a failure.
-Fail: tools the configuration intends to expose are absent — `/reload mcp` and check `hermes logs errors` for a new spawn or OAuth error.
+Fail: tools the configuration intends to expose are absent — `/reload mcp` (older builds: `/reload-mcp`) and check `hermes logs errors` for a new spawn or OAuth error.
 
 ## Report
 
@@ -100,7 +100,7 @@ Your MCP server is not listed because the `command` field is not on PATH. The se
 | MEDIUM | Server uses bare `npx` instead of absolute path | Config has `command: "npx"` but `npx` is not on the PATH the server is spawned with |
 
 ### Recommended Fix
-Edit `$HERMES_HOME/config.yaml` and change the server's `command` to an absolute path (e.g., `/usr/local/bin/npx` on POSIX or `C:\path\to\npx.cmd` on Windows), then run `/reload mcp` and verify with `hermes mcp`.
+Edit `$HERMES_HOME/config.yaml` and change the server's `command` to an absolute path (e.g., `/usr/local/bin/npx` on POSIX or `C:\path\to\npx.cmd` on Windows), then run `/reload mcp` (older builds: `/reload-mcp`) and verify with `hermes mcp`.
 
 ### References
 - `$HERMES_HOME/config.yaml` — `mcp_servers:` entry
