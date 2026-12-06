@@ -2,6 +2,12 @@
 
 All notable changes to hermes-guide are documented here.
 
+## v0.10.3 (2026-12-06)
+
+### Bug Fixes
+
+- **drift**: re-baseline and repoint MCP fact paths ([#529](https://github.com/iap/hermes-guide/pull/529))
+
 ## v0.10.2 (2026-12-03)
 
 ### Features
