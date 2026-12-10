@@ -1,8 +1,11 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 # Repository policy: Qodo is the automatic primary reviewer. CodeRabbit runs on
-# request only — `@coderabbitai full review` ONCE after Qodo is clean, then
-# `@coderabbitai review` (incremental) after fixes. Never re-post a full review:
-# it re-reviews the entire PR and duplicates findings.
+# request only: `@coderabbitai review` (incremental), requested by a CODEOWNER
+# (the request is optional), after Qodo is clean. `full review` is not part of
+# the normal flow. The v2 schema has no per-command permission setting, so
+# "CODEOWNER only" is a convention, not something this file enforces;
+# `chat.allow_non_org_members` below is the closest real control. This repo has
+# no CODEOWNERS file (the owner role is the code owner).
 #
 # With `reviews.auto_review` off, CodeRabbit's PR check reports `skipping`
 # (observed on PR #427). That records "no automatic pass was queued"; it does not
@@ -45,7 +48,11 @@ reviews:
     ignore_usernames:
       - "dependabot[bot]"
   auto_approvals:
-    enabled: false
+    # On: CodeRabbit may approve when required threads are resolved, the latest
+    # commit is reviewed, pre-merge checks pass, and the risk limits below are
+    # satisfied. The limits still gate it (a Moderate merge risk with a `low`
+    # limit withholds approval).
+    enabled: true
     max_merge_risk: low
     max_security_risk: low
   finishing_touches:
