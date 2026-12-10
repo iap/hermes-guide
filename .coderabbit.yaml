@@ -4,8 +4,8 @@
 # (the request is optional), after Qodo is clean. `full review` is not part of
 # the normal flow. The v2 schema has no per-command permission setting, so
 # "CODEOWNER only" is a convention, not something this file enforces;
-# `chat.allow_non_org_members` below is the closest real control. This repo has
-# no CODEOWNERS file (the owner role is the code owner).
+# `chat.allow_non_org_members` below is the closest real control. Code-owner
+# routing lives in .github/CODEOWNERS.
 #
 # With `reviews.auto_review` off, CodeRabbit's PR check reports `skipping`
 # (observed on PR #427). That records "no automatic pass was queued"; it does not
