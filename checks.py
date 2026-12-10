@@ -3107,8 +3107,9 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         ("Every Hermes launch still owes the source-update repair, so launches "
         "warn or burn minutes in the retry loop until the tail is finished."),
         ("Follow `diagnosing-update`: confirm the node pin is host-compatible, "
-        "clear the reported `source-completion-*` markers, then run one "
-        "uninterrupted `hermes --version`."),
+        "clear the reported `source-completion-*` markers, then run an ordinary "
+        "`hermes` command (`--version` skips startup recovery and cannot finish "
+        "the tail)."),
     ),
     "FAST_MODE_UNRESOLVED": (
         "fast mode skipped a surface",

@@ -52,11 +52,14 @@ hermes vault list                        # lists unlocked items; locked managers
 hermes vault sources                     # show detected password managers
 hermes vault key                         # where the local key lives (vault.key or OS keychain)
 ```
-Recover the key first. If it is unrecoverable, re-adding items is a separate,
-destructive reset: preserve the encrypted vault (for example `hermes backup -q
--l pre-vault-reset`), then re-add each item with its ORIGINAL kind (`hermes vault
-add --kind login|payment|address`) and confirm the new item is readable before
-discarding the old encrypted file.
+Recover the key first. If it is unrecoverable, a reset is separate and
+destructive: `hermes backup -q` does NOT include the vault, so copy
+`vault.json.enc` (and `vault.key`/`vault.keyref` when present) aside, or run a
+full `hermes backup`, and verify the copy. Then move `vault.json.enc` out of the
+active vault directory (upstream refuses to mint a new key while ciphertext
+exists), re-add each item with its ORIGINAL kind (`hermes vault add --kind
+login|payment|address`), and confirm each new item reads back before discarding
+the preserved file.
 
 Note: `hermes vault list` does not trigger an unlock prompt. Unlocking happens lazily when the agent needs a credential.
 

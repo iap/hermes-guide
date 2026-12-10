@@ -46,7 +46,7 @@ hermes update
 **Cause:** Previous update completed but left residue. Harmless.
 
 **Fix:**
-Residue alone is safe to clear, but the markers belong to one checkout and the node pin matters on macOS < 13. Use the recipe under [Pending update tail](#pending-update-tail) below: resolve `$HERMES_HOME`, replace the quoted `install_id` placeholder, restore the pin first on macOS < 13, then retry with `hermes update`.
+Residue alone is safe to clear, but the markers belong to one checkout and the node pin matters on macOS < 13. Use the recipe under [Pending update tail](#pending-update-tail) below: resolve `$HERMES_HOME`, replace the quoted `install_id` placeholder, and restore the pin first on macOS < 13. On other hosts retry with `hermes update`; on macOS < 13 follow the node-toolchain section instead, because a full update can replace the pin.
 
 ### Update layout unrecognized
 
@@ -58,7 +58,7 @@ Residue alone is safe to clear, but the markers belong to one checkout and the n
 ```bash
 hermes --version             # "Install directory:" is the real checkout
 hermes config path           # $HERMES_HOME/config.yaml
-hermes update                # supported updater first
+hermes update                # supported updater (macOS < 13: node-toolchain section first)
 ```
 If the layout is still unrecognized, reinstall with the standard installer (see `installing-hermes`) instead of pulling a guessed directory: entries under `$HERMES_HOME/installs/` are PM dependency environments, not source roots, and a bare `hermes pm install` acts on the running launcher's install, not the shell's directory.
 
@@ -86,7 +86,10 @@ On macOS < 13, restore the node pin FIRST (section above): clearing the tail
 without it lets the tail re-resolve a v25+ node that cannot load on that host.
 ```bash
 home=$(dirname "$(hermes config path)")   # $HERMES_HOME; never assume ~/.hermes
-install_id="<install-id>"   # quoted placeholder; replace with the id `hermes guide update` reports
+# Identify the install: `hermes guide update` reports it only once the tail has
+# hit its attempt cap; otherwise find the marker:
+#   find "$home/installs" -name source-completion-pending
+install_id="<install-id>"   # quoted placeholder; replace before running
 [ -d "$home/installs/$install_id" ] || { echo "set install_id first"; exit 1; }
 rm "$home/installs/$install_id/source-completion-pending"
 rm "$home/installs/$install_id/source-completion-attempts"

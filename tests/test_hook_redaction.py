@@ -191,18 +191,20 @@ def selftest() -> int:
     # masked. These exercise _CRED_VALUE through every path (assignment, flag,
     # bearer, curl -u, quoted) rather than a bare token, which never reaches it.
     long_cases = [
-        ("API_KEY=", "x" * 20000),
-        ("--password ", "y" * 20000),
-        ("TOKEN: Bearer ", "z" * 20000),
-        ("-u ", "a" * 20000 + ":b"),
-        ('PASSWORD="', "q" * 20000 + '"'),
+        ("API_KEY=", "x" * 20000, "API_KEY=***"),
+        ("--password ", "y" * 20000, "--password ***"),
+        ("TOKEN: Bearer ", "z" * 20000, "TOKEN:***"),
+        ("-u ", "a" * 20000 + ":b", "-u ***"),
+        ('PASSWORD="', "q" * 20000 + '"', "PASSWORD=***"),
     ]
-    for prefix, value in long_cases:
+    for prefix, value, expected in long_cases:
         started = time.monotonic()
         out = checks._redact_hook_output(prefix + value)
         elapsed = time.monotonic() - started
         assert elapsed < 5.0, f"redaction took {elapsed:.1f}s on {prefix!r} + a 20 KB value"
-        assert value[:64] not in out, (prefix, out[:80])
+        # Exact output, not just absence of a long run: a matcher that leaks a
+        # short suffix would still pass a substring check.
+        assert out == expected, (prefix, out)
         count += 1
     # A credential name longer than any internal bound is still masked.
     out = checks._redact_hook_output("PASSWORD" + "A" * 65 + "=s3cr3t-value")

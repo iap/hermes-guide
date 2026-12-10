@@ -59,11 +59,13 @@ hermes config path            # verify $HERMES_HOME
 First stop the gateway and any other Hermes process holding the database, so nothing writes mid-snapshot.
 ```bash
 home=$(dirname "$(hermes config path)")   # $HERMES_HOME; never assume ~/.hermes
-snap="$home/state.db.$(date +%Y%m%d-%H%M%S).bak"
+snap="state.db.$(date +%Y%m%d-%H%M%S).bak"
 # WAL-safe snapshot: a plain cp of state.db can miss committed writes in -wal.
-# (Supported alternative: hermes backup -q -l pre-repair)
-sqlite3 "$home/state.db" ".backup '$snap'" || exit 1
-sqlite3 "$snap" "pragma integrity_check;" || exit 1   # snapshot must open
+# Relative names inside $home keep quotes and spaces out of SQLite's parser.
+( cd "$home" && sqlite3 state.db ".backup '$snap'" ) || exit 1
+# integrity_check can print corruption rows while still exiting 0: compare text.
+check=$( cd "$home" && sqlite3 "$snap" "pragma integrity_check;" ) || exit 1
+[ "$check" = "ok" ] || { echo "snapshot integrity: $check"; exit 1; }
 # Only with a verified snapshot and Hermes stopped:
 hermes sessions repair
 # If repair refuses, keep the original database AND its -wal/-shm sidecars,
