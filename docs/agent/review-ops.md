@@ -23,7 +23,7 @@ with file:line evidence, not implemented.
 | Step | State | Action |
 |---|---|---|
 | 1. Primary reviewer | Finding bot (Qodo) has open findings | Reproduce and cross-check each finding. Fix confirmed defects; reply with evidence and wait for the bot to accept or decline. Never click Resolve yourself. Re-run until clean. |
-| 2. Second reviewer | Primary is clean on the current head | A CODEOWNER requests `@coderabbitai review` (incremental; the request is optional). Wait for the review record; a trigger comment is not a review. |
+| 2. Second reviewer | Primary is clean on the current head | A CODEOWNER requests `@coderabbitai review` (incremental; optional on work-in-progress heads, required on the head being merged). Wait for the review record; a trigger comment is not a review. |
 | 3. Second findings | CodeRabbit reports findings | Verify each against the code. Fix real findings; decline false positives/negatives with evidence. After new commits, request `@coderabbitai review` again (incremental), never `full review`. |
 | 4. Re-check second reviewer | Any second-review fix created a new head | The primary's resolved findings stand — Qodo auto-reviews each head, and once it has reviewed the PR with no open findings, do not manually re-trigger it per head. Request CodeRabbit's incremental review of the new head and proceed until CodeRabbit's check completes clean on that head. Repeat for each new head with CodeRabbit alone. |
 | 5. Merge gate | CodeRabbit clean on the current head; Qodo has a no-open-findings verdict on the current head | All required checks pass, 0 unresolved threads, `mergeStateStatus: CLEAN`, and merge is explicitly authorized. Qodo's automatic review covers each head — a new head does not merge on an older Qodo review alone, so require Qodo's no-open-findings verdict on the current head (reached by its automatic review, never by a manual trigger; a silent Qodo on the current head is "not heard" and needs explicit authorization) alongside CodeRabbit's clean completion on the current head . |
@@ -32,10 +32,11 @@ with file:line evidence, not implemented.
   miscited, or wrong for this repo. Cite the guard, test, or source that
   overrules it. Do not implement a fix just because a bot asked.
 - **Trigger etiquette.** At most one CodeRabbit trigger per (bot, head), posted
-  by a CODEOWNER (the request is optional, not required for every head). The
-  request is `@coderabbitai review` (incremental); `full review` is not part of
-  the normal flow. Do not post a second trigger while one review is pending,
-  and do not trigger again with no new commits.
+  by a CODEOWNER. The request is `@coderabbitai review` (incremental); it may be
+  deferred on work-in-progress heads, but the head being merged needs a review
+  record. `full review` is not part of the normal flow. Do not post a second
+  trigger while one review is pending, and do not trigger again with no new
+  commits.
   A silent bot is "not heard", never "clean". Manual triggers are for silence
   only: Qodo auto-reviews, so post `/agentic_review` only when it has no review
   on the PR at all — never on a new head merely because the head changed (that
@@ -129,7 +130,7 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    | Qodo (auto-reviews) | wait — it reviews on its own | wait — never trigger over a pending review | do not trigger; triage findings or accept clean |
    | `/agentic_review` | trigger ONLY if the PR-wide history shows Qodo has never reviewed (silent) AND no trigger is already pending | do not trigger | do not trigger — head already reviewed |
    | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo's findings are resolved and no request for this head is in flight | do not trigger | trigger after fixes land a NEW head; proceed when its check completes clean |
-   | `@coderabbitai full review` | not part of the normal flow; use only with an explicit reason (e.g. an incremental pass missed files) | do not trigger | do not trigger |
+   | `@coderabbitai full review` | not part of the normal flow; a coverage gap escalates to the owner (a second request on one head is still spam) | do not trigger | do not trigger |
    | CodeRabbit check `skipped` | **No review** — trigger the incremental pass above; `skipped` is never a clean verdict | — | — |
 
 4. Spam rules (the reason PR #429 collected five `/agentic_review` posts on one
@@ -168,8 +169,8 @@ the observed behavior differs. See CodeRabbit's
 [configuration precedence](https://docs.coderabbit.ai/configuration/configuration-inheritance).
 
 Qodo remains the automatic primary reviewer. After its findings are addressed,
-a CODEOWNER may request `@coderabbitai review` (incremental) - the request is
-optional. After fixes, request it again for new changes only; never post
+a CODEOWNER may request `@coderabbitai review` (incremental) - optional on
+work-in-progress heads, required for a head that will be merged. After fixes, request it again for new changes only; never post
 `@coderabbitai full review`, which re-reviews the entire PR and creates
 duplicate findings. Automatic and automatic incremental reviews are disabled,
 so a push alone does not request another pass. The reason is reviewer hygiene,
@@ -462,7 +463,9 @@ merge decision time, on the current head:
    bot's re-review of the evidence, post `@coderabbitai resolve` as a reply
    in that thread (verified per-thread scope, #433); the top-level command
    (all threads) applies only once every other CodeRabbit thread is
-   accepted or resolved.
+   accepted or resolved. With `auto_approvals` enabled a top-level
+   `@coderabbitai resolve` can also submit a CodeRabbit approval within the
+   risk limits - it is not resolution-only.
    One nuance the merge blocker does not show: `mergeStateStatus: BLOCKED`
    caused by `required_review_thread_resolution` means only "a conversation
    must be resolved first" — it does not mean the review failed. When every
@@ -607,10 +610,11 @@ Declined — never resolves a thread; only the bot's actions do:
   thread remains open after the bot's re-review of the evidence, post
   `@coderabbitai resolve` as a reply **in that thread** — verified on
   disposable PR #436 to resolve only that thread. A top-level
-  `@coderabbitai resolve` resolves **all** CodeRabbit threads at once, so use
-  it only when every other CodeRabbit thread is accepted or resolved. (The
-  commands guide claims in-reply use is unsupported; live behavior
-  contradicts it — #433.)
+  `@coderabbitai resolve` resolves **all** CodeRabbit threads at once (and,
+  with auto approvals enabled, can also submit an approval within the risk
+  limits), so use it only when every other CodeRabbit thread is accepted or
+  resolved. (The commands guide claims in-reply use is unsupported; live
+  behavior contradicts it — #433.)
 - **No bot confirmation:** leave the thread unresolved and stop. A stalled or
   silent bot is not an approval. Escalate to the maintainer; never click
   "Resolve conversation" or call `resolveReviewThread` to fill the gap. A

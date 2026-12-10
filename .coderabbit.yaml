@@ -51,7 +51,9 @@ reviews:
     # On: CodeRabbit may approve when required threads are resolved, the latest
     # commit is reviewed, pre-merge checks pass, and the risk limits below are
     # satisfied. The limits still gate it (a Moderate merge risk with a `low`
-    # limit withholds approval).
+    # limit withholds approval). The top-level `@coderabbitai resolve` command
+    # can also submit an approval within these limits - it is not
+    # resolution-only.
     enabled: true
     max_merge_risk: low
     max_security_risk: low
