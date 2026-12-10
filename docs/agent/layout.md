@@ -42,6 +42,7 @@ tracked top-level path and every `.github/` file.
 | `.github/labeler.yml` | Path-based area labels (skills, plugin, testing, ci, drift, tooling, documentation); body-based labels live in `label-pr-metadata.yml` |
 | `.github/install-scan.pin` | The pinned upstream revision used only by `check_install_scan.py`; independent of the citation baseline because scanner entry points move |
 | `.github/allowed_signers` | Authorized release-tag SSH keys for release.yml signature verification |
+| `.github/CODEOWNERS` | Code-owner routing (the owner reviews everything; not a merge gate unless a ruleset requires code-owner review) |
 | `.github/ISSUE_TEMPLATE/` | Bug report, assist request, config, and per-skill drift templates |
 | `.github/PULL_REQUEST_TEMPLATE.md` | The validation table `validate-claim.yml` checks |
 | `.github/dependabot.yml` | Weekly version-update PRs for the SHA-pinned actions |
