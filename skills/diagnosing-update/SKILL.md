@@ -46,13 +46,7 @@ hermes update
 **Cause:** Previous update completed but left residue. Harmless.
 
 **Fix:**
-```bash
-# Safe to remove (human confirmation required) — exact paths only:
-rm ~/.hermes/installs/*/source-completion-pending
-rm ~/.hermes/installs/*/source-completion-attempts
-# Then retry:
-hermes update
-```
+Residue alone is safe to clear, but the markers belong to one checkout and the node pin matters on macOS < 13. Use the recipe under [Pending update tail](#pending-update-tail) below: resolve `$HERMES_HOME`, replace the quoted `install_id` placeholder, restore the pin first on macOS < 13, then retry with `hermes update`.
 
 ### Update layout unrecognized
 
@@ -62,15 +56,11 @@ hermes update
 
 **Fix:**
 ```bash
-hermes config path           # verify $HERMES_HOME
-ls ~/.hermes/installs/       # check install directories
-# If layout is non-standard, prefer hermes update.
-# Manual fallback requires locating the actual install directory first:
-ls ~/.hermes/installs/       # identify the install root
-# Then run from that directory:
-# cd <install-root> && git pull && hermes pm install
-# (pre-PM checkouts only: pip install -e .)
+hermes --version             # "Install directory:" is the real checkout
+hermes config path           # $HERMES_HOME/config.yaml
+hermes update                # supported updater first
 ```
+If the layout is still unrecognized, reinstall with the standard installer (see `installing-hermes`) instead of pulling a guessed directory: entries under `$HERMES_HOME/installs/` are PM dependency environments, not source roots, and a bare `hermes pm install` acts on the running launcher's install, not the shell's directory.
 
 ### macOS < 13 node toolchain issue
 
@@ -95,11 +85,15 @@ ls ~/.hermes/installs/       # identify the install root
 On macOS < 13, restore the node pin FIRST (section above): clearing the tail
 without it lets the tail re-resolve a v25+ node that cannot load on that host.
 ```bash
-install_id=<the install id from `hermes guide update` or `ls ~/.hermes/installs/`>
-rm ~/.hermes/installs/"$install_id"/source-completion-pending
-rm ~/.hermes/installs/"$install_id"/source-completion-attempts
-# Let one uninterrupted hermes command finish
-hermes --version
+home=$(dirname "$(hermes config path)")   # $HERMES_HOME; never assume ~/.hermes
+install_id="<install-id>"   # quoted placeholder; replace with the id `hermes guide update` reports
+[ -d "$home/installs/$install_id" ] || { echo "set install_id first"; exit 1; }
+rm "$home/installs/$install_id/source-completion-pending"
+rm "$home/installs/$install_id/source-completion-attempts"
+# Let an ordinary command run the startup path to completion; --version
+# bypasses startup recovery and cannot finish the tail:
+hermes doctor
+hermes --version                         # verify afterwards
 ```
 
 ## 3. Verification

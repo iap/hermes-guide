@@ -191,7 +191,7 @@ SKILL_FOR_SCOPE = {
     "commands": "diagnosing-commands",
     "hooks": "diagnosing-hooks",
     "plugins": "diagnosing-plugins",
-    "memories": "diagnosing-memory",
+    "memories": "diagnosing-memories",
     "sessions": "diagnosing-triage",
     "storage": "diagnosing-storage",
     "dashboard": "diagnosing-runtime",

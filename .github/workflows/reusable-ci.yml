@@ -213,7 +213,11 @@ jobs:
           python tools/check_scope_enumeration.py
 
       - name: No-mutation guard
+        # The selftest runs on EVERY matrix leg and every event (direct pushes
+        # to master included): Windows is the platform that exercises
+        # case-folding, and a push has no run-full-gate.
         run: |
+          python tools/check_no_mutation.py --selftest
           python tools/check_no_mutation.py
 
       - name: Scanner-hygiene guard
@@ -418,12 +422,6 @@ jobs:
         # Synthetic credential fixtures belong under tests/ for scanner hygiene.
         if: inputs.run-full-gate
         run: python tests/test_hook_redaction.py
-
-      - name: Mutation guard traversal self-test
-        # Windows is the platform that exercises case-folding; run the
-        # traversal/exclusion table on every matrix leg, not only ubuntu.
-        if: inputs.run-full-gate
-        run: python tools/check_no_mutation.py --selftest
 
       - name: Finding-contract regression test
         # AST scan of checks.py plus run_all() fixtures - no Hermes, no

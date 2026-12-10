@@ -1164,11 +1164,15 @@ _CRED_WORDS = (
 
 # A credential key is a bare name (`API_KEY`), a quoted JSON name
 # (`"api_key"`), or an explicit flag (`--api-key`).
-_CRED_KEY = r'"?[A-Z0-9_-]{0,64}(?:' + _CRED_WORDS + r')[A-Z0-9_-]{0,64}"?'
+# The leading lookbehind anchors a match at the START of a name run. Without it,
+# every position inside a long run retried the whole word alternation, which was
+# quadratic on a multi-KB token; with it, the run is scanned once and the name
+# length stays unbounded (a 65+ char name must still be recognised).
+_CRED_KEY = r'(?<![A-Za-z0-9_-])"?[A-Z0-9_-]*(?:' + _CRED_WORDS + r')[A-Z0-9_-]*"?'
 # `--user`/`--username` and curl's `--proxy-user` carry HTTP auth too; keep
 # them separate so `--user-agent` is not mistaken for a credential flag.
 _CRED_FLAG_KEY = (
-    r'(?:--(?!auth[-_]?(?:mode|type|method)(?:[\s=]|$))[A-Z0-9_-]{0,64}(?:' + _CRED_WORDS + r')[A-Z0-9_-]{0,64}'
+    r'(?:(?<![\w-])--(?!auth[-_]?(?:mode|type|method)(?:[\s=]|$))[A-Z0-9_-]*(?:' + _CRED_WORDS + r')[A-Z0-9_-]*'
     r'|--(?:proxy-)?user(?:name)?)'
 )
 
@@ -1219,10 +1223,10 @@ _BEARER_TOKEN_RE = re.compile(
 _PROVIDER_KEY_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk[-_][A-Za-z0-9_-]{16,})\b")
 _URL_CRED_RE = re.compile(r"(?i)\b(?P<scheme>[a-z][a-z0-9+.-]*://)[^/@\s]+@")
 
-# Redaction input budget: a DoS backstop, not a display limit. Callers display
-# at most 2000 chars; this cap is far larger so any plausible credential
-# construct is fully inside it and still masked, while a pathological
-# multi-hundred-KB doctor line cannot run the regex set unbounded.
+# Redaction input budget: a DoS backstop, not a display limit. An over-budget
+# stream is replaced by an omission notice instead of being redacted partially:
+# a quoted credential that starts inside the prefix but closes past the cut
+# would otherwise keep its unmasked beginning.
 _REDACT_INPUT_CAP = 32768
 
 _RECORD_MARKERS = "\u2717\u26a0\u2713\u2139"
@@ -1359,13 +1363,16 @@ def _redact_hook_output(text):
     ✗/⚠ markers are preserved; only the credential VALUE is replaced — never
     the rest of the line.
 
-    The regex set runs over a BOUNDED PREFIX only (``_REDACT_INPUT_CAP``): a
-    complete secret inside the displayed region is fully inside the prefix and
-    still masked, while a pathological multi-hundred-KB line cannot run the
-    patterns unbounded. Text past the cap is never shown.
+    The regex set runs over a BOUNDED input (``_REDACT_INPUT_CAP``). An
+    over-budget stream is replaced by a fixed omission notice containing no raw
+    output: redacting only a prefix could leave a quoted credential's beginning
+    unmasked when its closing quote lies past the cut.
     """
     if len(text) > _REDACT_INPUT_CAP:
-        text = text[:_REDACT_INPUT_CAP]
+        return (
+            f"[{len(text)} chars of hooks-doctor output omitted: "
+            f"over the {_REDACT_INPUT_CAP}-char redaction budget]"
+        )
     if not text:
         return text
 
@@ -3791,14 +3798,16 @@ def check_dashboard():
                 installed_node = None
         if isinstance(pkgs.get("npm"), dict):
             installed_npm = pkgs["npm"].get("version")
-    except Exception:  # nosec B110 - best-effort read: installed_* stay unset
+    except Exception:  # nosec B110
+        # Best-effort read: an unreadable facts.json leaves installed_* unset.
         pass
     lock_node = None
     try:
         with open(lock_path, "r", encoding="utf-8") as f:
             lock = json.load(f)
         lock_node = lock.get("packages", {}).get("node", {}).get("version")
-    except Exception:  # nosec B110 - best-effort read: lock_node stays None
+    except Exception:  # nosec B110
+        # Best-effort read: an unreadable lock leaves lock_node None.
         pass
     if installed_node is None and lock_node is not None:
         return {
@@ -3848,7 +3857,8 @@ def check_dashboard():
         if isinstance(pkg, dict) and isinstance(pkg.get("engines"), dict):
             engines_node = pkg["engines"].get("node")
             engines_npm = pkg["engines"].get("npm")
-    except Exception:  # nosec B110 - best-effort read: engines_* stay unset
+    except Exception:  # nosec B110
+        # Best-effort read: an unreadable package.json leaves engines_* unset.
         pass
     for installed, req, label in ((installed_node, engines_node, "node"), (installed_npm, engines_npm, "npm")):
         if isinstance(req, str) and installed is None:

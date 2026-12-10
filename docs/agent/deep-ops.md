@@ -272,7 +272,9 @@ agent what it must not assume.
   `~/.hermes/installs/<install-id>/source-completion-{pending,attempts}` before
   the install, then run `hermes pm install --without cua-driver` (the default
   closure installs node/npm/pnpm and omits cua-driver), verify with
-  `hermes pm doctor`, and let one uninterrupted `hermes --version` confirm it.
+  `hermes pm doctor`, and let one uninterrupted ordinary command
+  (`hermes doctor`) run; `hermes --version` bypasses startup recovery and is
+  for verification afterwards.
   `hermes pm install node` cannot combine with `--without`; `hermes pm lock
   --bump` can hang on this host class. Scoped
   `hermes pm update node --check` respects a hand-set pin ("up to date"); only a

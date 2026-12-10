@@ -49,7 +49,7 @@ Route its `~`/`x`/`?` lines first:
 | `x commands` | diagnosing-commands |
 | `x hooks` | diagnosing-hooks |
 | `x plugins` | diagnosing-plugins |
-| `x memories` | diagnosing-memory |
+| `x memories` | diagnosing-memories |
 | `x sessions` (runaway loop signature) | stay here — §1b runaway branch below |
 | `x update` (stale update lock) | diagnosing-cli §1 stale-lock note |
 | `?` (unknown — home unresolvable, doctor output unrecognized) | hermes-configuration-guide Step 0 (resolve home/config), then re-run the scope; unknown means unmeasured, never healthy; `2 bad scope` for a documented scope means the installed hermes-guide predates the docs — run `hermes plugins update hermes-guide`, then re-run |
@@ -107,7 +107,7 @@ Hermes Agent v0.22.2+1915.gdd519c7.dirty (upstream `dd519c74`), checked
 | The update lock could not be read | `UPDATE_LOCK_UNREADABLE` | none | check read permissions on the reported lock file | `hermes guide update` |
 | A fast-mode run skipped the surface; its real state unknown | `FAST_MODE_UNRESOLVED` | accept the skip; say what was not measured | re-run `hermes guide <scope>` without `--fast` | `hermes guide <scope>` |
 | The check itself crashed — a defect in hermes-guide, not in your config | `CHECK_CRASHED` | none | re-run `hermes guide <scope>`; if it repeats, file the exception type and `hermes --version` at https://github.com/iap/hermes-guide/issues | `hermes guide <scope>` |
-| A finding id with no row above (dashboard, gateway, storage, update-tail) | the id from `docs/findings.md` | name the measured surface; never call it healthy | open `docs/findings.md` for that id's scope and fix column | `hermes guide <scope>` |
+| A finding id with no row above (dashboard, gateway, storage, update-tail) | the id in the envelope | name the measured surface; never call it healthy | use the envelope's `fix` field (or the reason text) and the scope of the check that emitted it; the catalog at https://github.com/iap/hermes-guide/blob/master/docs/findings.md is an optional reference | `hermes guide <scope>` |
 
 Ownership: symptom-order routing lives in this skill; surface-order rows live in the config map; pairwise precedence is canonical in the config-map Disambiguation list — edit each where it lives.
 

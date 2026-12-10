@@ -24,7 +24,7 @@ gate.
 |---|---|
 | `check_gates.py` | Runs all 13 hermetic gates; `--list` shows tiering, `--quick` for counts+provenance |
 | `render_docs.py` | Renders `BEGIN/END GENERATED` blocks in README.md, AGENTS.md, docs/findings.md; never hand-edit inside them |
-| `verify_plugin.py` | **Dual-role tool**: (1) *behavior* — validates the plugin manifest, registration and read-only contract against the official schema (CI runs this half as `test_verify_plugin.py`); (2) *guard* — AST-scan core Python files for mutation-prone patterns (the `verify_plugin.py` gate in `check_gates.py`). |
+| `verify_plugin.py` | **Dual-role tool**: (1) *behavior* — validates the plugin manifest and registration against the official schema and checks the entrypoint for mutation-prone keywords (CI runs this half as `test_verify_plugin.py`); (2) *guard* — the same verifier as the `verify_plugin.py` gate in `check_gates.py`. Project-wide AST mutation coverage is `check_no_mutation.py`. |
 | `check_no_mutation.py` | Read-only scan for `open(mode='w')`, `yaml.dump`, `json.dump`, `write_text`, `os.remove`, `shutil.*`, mutating subprocess |
 | `check_self_claim.py` | Doc self-claim deny-list |
 | `check_doc_style.py` | Tone guard (emoji outside string literals in Python, filler phrases in Markdown) |

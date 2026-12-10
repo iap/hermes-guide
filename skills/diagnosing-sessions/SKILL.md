@@ -56,12 +56,18 @@ hermes config path            # verify $HERMES_HOME
 **Cause:** Crash during write, disk full, or concurrent access.
 
 **Fix:**
+First stop the gateway and any other Hermes process holding the database, so nothing writes mid-snapshot.
 ```bash
 home=$(dirname "$(hermes config path)")   # $HERMES_HOME; never assume ~/.hermes
-cp "$home/state.db" "$home/state.db.bak"
-hermes sessions repair                   # repair a malformed schema first
-# Only if repair cannot fix it, with the backup verified:
-# rm "$home/state.db"
+snap="$home/state.db.$(date +%Y%m%d-%H%M%S).bak"
+# WAL-safe snapshot: a plain cp of state.db can miss committed writes in -wal.
+# (Supported alternative: hermes backup -q -l pre-repair)
+sqlite3 "$home/state.db" ".backup '$snap'" || exit 1
+sqlite3 "$snap" "pragma integrity_check;" || exit 1   # snapshot must open
+# Only with a verified snapshot and Hermes stopped:
+hermes sessions repair
+# If repair refuses, keep the original database AND its -wal/-shm sidecars,
+# and follow `hermes sessions repair --help` / offline recovery.
 hermes --version
 ```
 

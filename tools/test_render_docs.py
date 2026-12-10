@@ -47,7 +47,8 @@ def main() -> int:
     # verify --write actually fixes stale content: perturb the generated block
     # itself, so the probe cannot silently no-op when the inventory text changes
     target = REPO / "README.md"
-    original = target.read_text(encoding="utf-8")
+    original_bytes = target.read_bytes()
+    original = original_bytes.decode("utf-8")
     begin = "<!-- BEGIN GENERATED: intro-inventory -->"
     end = "<!-- END GENERATED: intro-inventory -->"
     start = original.find(begin)
@@ -57,7 +58,9 @@ def main() -> int:
     else:
         drifted = original[:stop] + "drift-probe\n" + original[stop:]
         try:
-            target.write_text(drifted, encoding="utf-8")
+            # newline="\n": no native translation, or a Windows run rewrites the
+            # tracked LF file to CRLF and the text comparison hides it.
+            target.write_text(drifted, encoding="utf-8", newline="\n")
             # default should now detect drift
             r = run([])
             if r.returncode == 0:
@@ -66,13 +69,12 @@ def main() -> int:
             r = run(["--write"])
             if r.returncode != 0:
                 failures.append(f"--write failed to fix drift: {(r.stdout + r.stderr)[:300]}")
-            restored = target.read_text(encoding="utf-8")
-            if restored != original:
-                failures.append("--write did not restore original content")
+            if target.read_bytes() != original_bytes:
+                failures.append("--write did not restore original bytes")
         finally:
             # Never leave the tracked file modified, even on a crash.
-            if target.read_text(encoding="utf-8") != original:
-                target.write_text(original, encoding="utf-8")
+            if target.read_bytes() != original_bytes:
+                target.write_text(original, encoding="utf-8", newline="\n")
 
     if failures:
         for f in failures:

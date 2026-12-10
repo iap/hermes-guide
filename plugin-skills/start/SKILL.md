@@ -1,7 +1,7 @@
 ---
 name: start
 description: "Route vague Hermes problem reports ('something is wrong', slow, crashed, won't start, not responding) to the `hermes guide` baseline and the diagnosing-* playbooks. Registered by the plugin itself, so it works before the skills tap is installed."
-version: 1.1.5
+version: 1.1.6
 metadata:
   hermes:
     tags: [hermes, diagnostics, triage, routing]
@@ -115,10 +115,11 @@ to playbook mapping. The short version:
 - `x config` → load `hermes-configuration-guide` Step 0 (resolve the home and
   config path), then re-run the scope.
 - `x <any other scope>` → load the matching `diagnosing-*` playbook when it is
-  installed (scope `memories` maps to `diagnosing-memory`); otherwise act on
+  installed (scope `memories` maps to `diagnosing-memories`; a not-persisting
+  or provider symptom maps to `diagnosing-memory`); otherwise act on
   the finding text directly — it names the file and the field.
 - `~` lines are actionable hints, not noise: `~ commands` →
-  `diagnosing-commands`; `~ memories` → `diagnosing-memory`; otherwise treat
+  `diagnosing-commands`; `~ memories` → `diagnosing-memories`; otherwise treat
   them like a softer `x`.
 - A flagged `?` (unknown) line → `hermes-configuration-guide` Step 0 first;
   when the venv or interpreter is suspect, `diagnosing-path`.
