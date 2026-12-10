@@ -87,13 +87,13 @@ method calls `connection.call`
 (`hermes_cli/gateway_connection.py::call_tagged`, line 582), which waits on
 `future.result`. The send itself is `connection.call("subagent.list", timeout=5)`.
 
-Track this path by symbol, not by line number. Every number here was verified
-against the fixed snapshot `900453ec` (not the moving
+Track this path by symbol, not by line number. Every number here belongs to
+the fixed snapshot `900453ec` (not the moving
 `.github/upstream-drift.baseline` pin), and upstream moves them between
 releases: at that snapshot `hermes_cli/cli_subagent_monitor.py:83` is
 `def refresh` and `:85` is its `subagent_rows` call, while a later revision puts
 that same `def` at line 80 and the call at 82. Read the numbers as pointers into
-the verified snapshot, never into whichever checkout is failing.
+that snapshot, never into whichever checkout is failing.
 
 ### Worked example: spinner keepalive leak
 
