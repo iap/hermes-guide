@@ -3791,16 +3791,14 @@ def check_dashboard():
                 installed_node = None
         if isinstance(pkgs.get("npm"), dict):
             installed_npm = pkgs["npm"].get("version")
-    except Exception:
-        # Unreadable or malformed facts.json: installed_* stay unset.
+    except Exception:  # nosec B110 - best-effort read: installed_* stay unset
         pass
     lock_node = None
     try:
         with open(lock_path, "r", encoding="utf-8") as f:
             lock = json.load(f)
         lock_node = lock.get("packages", {}).get("node", {}).get("version")
-    except Exception:
-        # Unreadable or malformed lock: lock_node stays None.
+    except Exception:  # nosec B110 - best-effort read: lock_node stays None
         pass
     if installed_node is None and lock_node is not None:
         return {
@@ -3850,8 +3848,7 @@ def check_dashboard():
         if isinstance(pkg, dict) and isinstance(pkg.get("engines"), dict):
             engines_node = pkg["engines"].get("node")
             engines_npm = pkg["engines"].get("npm")
-    except Exception:
-        # Unreadable or malformed package.json: engines_* stay unset.
+    except Exception:  # nosec B110 - best-effort read: engines_* stay unset
         pass
     for installed, req, label in ((installed_node, engines_node, "node"), (installed_npm, engines_npm, "npm")):
         if isinstance(req, str) and installed is None:
