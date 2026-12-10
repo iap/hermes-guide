@@ -182,7 +182,8 @@ Git history walks on the Hermes checkout (`~/.hermes/hermes-agent`, ~1 GB across
 
 - `python tools/check_gates.py --list` — the hermetic tier (no network/Hermes; count from `--list`)
 - `tools/check_tool_coverage.py` — enforces that every `tools/*.py` and `tests/*.py` is wired into a workflow `run:` block; fails if a test is dead
-- `tools/test_*.py` — behavioral regression suites, CI only (not in `check_gates.py`)
+- `tools/test_*.py` — behavioral regression suites, CI only except
+  `tools/test_skill_counts.py`, which is a hermetic gate (`--list` is the current tier)
 
 If you add a test file, wire it into `reusable-ci.yml` or `check_tool_coverage.py` will fail.
 

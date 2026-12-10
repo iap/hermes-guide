@@ -1,7 +1,7 @@
 ---
 name: diagnosing-sessions
 description: Diagnose Hermes session issues — runaway sessions, loop signatures, context bloat, and session management problems.
-version: 1.0.1
+version: 1.0.2
 metadata:
   hermes:
     tags: [hermes, sessions, troubleshooting]
@@ -57,9 +57,11 @@ hermes config path            # verify $HERMES_HOME
 
 **Fix:**
 ```bash
-cp ~/.hermes/state.db ~/.hermes/state.db.bak
-# Let Hermes recreate:
-rm ~/.hermes/state.db
+home=$(dirname "$(hermes config path)")   # $HERMES_HOME; never assume ~/.hermes
+cp "$home/state.db" "$home/state.db.bak"
+hermes sessions repair                   # repair a malformed schema first
+# Only if repair cannot fix it, with the backup verified:
+# rm "$home/state.db"
 hermes --version
 ```
 

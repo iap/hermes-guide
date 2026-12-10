@@ -1,7 +1,7 @@
 ---
 name: diagnosing-secrets
 description: Diagnose Hermes secret and credential management issues — secret sources not resolving, vault locked, egress firewall blocking, and credential pool failures.
-version: 1.0.4
+version: 1.0.5
 metadata:
   hermes:
     tags: [hermes, secrets, credentials, vault, egress, troubleshooting, diagnosing]
@@ -17,7 +17,7 @@ Goal: reduce any secret/credential problem to one concrete fix — a source reso
 - `hermes secrets bitwarden` / `hermes secrets onepassword` — configure secret sources
 - `hermes secrets bitwarden status` / `hermes secrets onepassword status` — check source status
 - `hermes vault list` — list vault credentials (locked managers are skipped)
-- `hermes vault add <name>` — add vault credential
+- `hermes vault add --kind <login|payment|address>` — add a vault credential (interactive)
 - `hermes vault rm <name>` — remove vault credential
 - `hermes egress status` — show egress firewall status
 - `hermes egress config` — view proxy config path
@@ -52,7 +52,7 @@ hermes vault list                        # lists unlocked items; locked managers
 hermes vault sources                       # show detected password managers
 # If local vault key is lost, recreate:
 hermes vault rm <name>
-hermes vault add <name>                  # re-add credentials
+hermes vault add --kind login            # re-add credentials (interactive)
 ```
 
 Note: `hermes vault list` does not trigger an unlock prompt. Unlocking happens lazily when the agent needs a credential.

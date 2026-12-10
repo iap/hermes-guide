@@ -1,7 +1,7 @@
 ---
 name: diagnosing-update
 description: Diagnose Hermes update issues — stale update lock, dead owner PID, wedged checkout, and update failures.
-version: 1.0.4
+version: 1.0.5
 metadata:
   hermes:
     tags: [hermes, update, troubleshooting]
@@ -68,7 +68,8 @@ ls ~/.hermes/installs/       # check install directories
 # Manual fallback requires locating the actual install directory first:
 ls ~/.hermes/installs/       # identify the install root
 # Then run from that directory:
-# cd <install-root> && git pull && pip install -e .
+# cd <install-root> && git pull && hermes pm install
+# (pre-PM checkouts only: pip install -e .)
 ```
 
 ### macOS < 13 node toolchain issue
@@ -91,9 +92,12 @@ ls ~/.hermes/installs/       # identify the install root
 **Cause:** `source-completion-pending` file exists; Hermes tries to finish the update tail. On macOS < 13, clearing it without first restoring the node pin lets the tail re-resolve a v25+ node that cannot load on that host.
 
 **Fix:**
+On macOS < 13, restore the node pin FIRST (section above): clearing the tail
+without it lets the tail re-resolve a v25+ node that cannot load on that host.
 ```bash
-rm ~/.hermes/installs/*/source-completion-pending
-rm ~/.hermes/installs/*/source-completion-attempts
+install_id=<the install id from `hermes guide update` or `ls ~/.hermes/installs/`>
+rm ~/.hermes/installs/"$install_id"/source-completion-pending
+rm ~/.hermes/installs/"$install_id"/source-completion-attempts
 # Let one uninterrupted hermes command finish
 hermes --version
 ```

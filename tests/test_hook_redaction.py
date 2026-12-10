@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import shlex
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -186,6 +187,17 @@ def selftest() -> int:
                 assert "SECRETvalue" not in out, (quote, backslashes, newline, out)
                 assert MARK_BAD + " next" in out, (quote, backslashes, newline, out)
                 count += 1
+    # A single long unbroken token must not backtrack catastrophically. The
+    # nested-quantifier value pattern used to partition one token exponentially
+    # many ways: 8 KB took >6 s and 20 KB ~46 s, all before the 2 KB display
+    # truncation ran. A generous bound still catches that class of regression.
+    for token in ("x" * 20000, "-" * 20000, "Bearer " + "y" * 20000):
+        started = time.monotonic()
+        checks._redact_hook_output(token)
+        elapsed = time.monotonic() - started
+        assert elapsed < 5.0, f"redaction took {elapsed:.1f}s on a 20 KB token"
+        count += 1
+
     print(f"OK: {count} continued-credential and diagnostic-boundary cases passed")
     return 0
 

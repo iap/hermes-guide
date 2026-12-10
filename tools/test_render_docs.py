@@ -44,24 +44,35 @@ def main() -> int:
     if r.returncode != 0:
         failures.append(f"--write exited {r.returncode}: {(r.stdout + r.stderr)[:300]}")
 
-    # verify --write actually fixes stale content
+    # verify --write actually fixes stale content: perturb the generated block
+    # itself, so the probe cannot silently no-op when the inventory text changes
     target = REPO / "README.md"
     original = target.read_text(encoding="utf-8")
-    drifted = original.replace("Thirty-one", "Thirty-two", 1)
-    if drifted != original:
-        target.write_text(drifted, encoding="utf-8")
-        # default should now detect drift
-        r = run([])
-        if r.returncode == 0:
-            failures.append("default did not detect introduced drift")
-        # --write should fix it
-        r = run(["--write"])
-        if r.returncode != 0:
-            failures.append(f"--write failed to fix drift: {(r.stdout + r.stderr)[:300]}")
-        restored = target.read_text(encoding="utf-8")
-        if restored != original:
-            failures.append("--write did not restore original content")
-            target.write_text(original, encoding="utf-8")
+    begin = "<!-- BEGIN GENERATED: intro-inventory -->"
+    end = "<!-- END GENERATED: intro-inventory -->"
+    start = original.find(begin)
+    stop = original.find(end, start + 1) if start != -1 else -1
+    if start == -1 or stop == -1:
+        failures.append("README.md has no generated inventory block to perturb")
+    else:
+        drifted = original[:stop] + "drift-probe\n" + original[stop:]
+        try:
+            target.write_text(drifted, encoding="utf-8")
+            # default should now detect drift
+            r = run([])
+            if r.returncode == 0:
+                failures.append("default did not detect introduced drift")
+            # --write should fix it
+            r = run(["--write"])
+            if r.returncode != 0:
+                failures.append(f"--write failed to fix drift: {(r.stdout + r.stderr)[:300]}")
+            restored = target.read_text(encoding="utf-8")
+            if restored != original:
+                failures.append("--write did not restore original content")
+        finally:
+            # Never leave the tracked file modified, even on a crash.
+            if target.read_text(encoding="utf-8") != original:
+                target.write_text(original, encoding="utf-8")
 
     if failures:
         for f in failures:

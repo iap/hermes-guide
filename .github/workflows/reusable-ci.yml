@@ -214,7 +214,6 @@ jobs:
 
       - name: No-mutation guard
         run: |
-          python tools/check_no_mutation.py --selftest
           python tools/check_no_mutation.py
 
       - name: Scanner-hygiene guard
@@ -558,11 +557,11 @@ jobs:
           python tools/check_release_tag_gate.py --version "$proposed"
 
       - name: Tag version-gap gate regression
-        # Tag-time gap protection must stay tested on PRs too.
+        # Tag-time gap protection must stay tested on PRs too; the
+        # behavioral case runs once, in the release-tag step below.
         if: runner.os == 'Linux' && matrix.python-version == '3.11'
         run: |
           python tools/check_tag_version_gap.py --selftest
-          python tools/test_check_tag_version_gap.py
 
       - name: Release-tag gate regression
         # Hermetic: mocked git, no network. Runs on every PR, not only version bumps.

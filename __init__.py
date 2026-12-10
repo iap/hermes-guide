@@ -25,8 +25,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 from . import checks
 
 logger = logging.getLogger(__name__)
@@ -376,26 +374,11 @@ _START_SKILL_FILE = Path(__file__).resolve().parent / "plugin-skills" / "start" 
 
 def _read_frontmatter(path: Path) -> dict:
     """Parse the YAML frontmatter of a SKILL.md; ``{}`` when absent or malformed."""
-    try:
-        # utf-8-sig accepts both plain UTF-8 and a BOM-prefixed file. Without
-        # it, a BOM makes the opening `---` invisible and the router skill is
-        # silently skipped (upstream parse_frontmatter strips the BOM).
-        text = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError):
-        # UnicodeError covers UnicodeDecodeError: a damaged or
-        # differently-encoded file must degrade to "no frontmatter", not
-        # break plugin load.
-        return {}
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}
-    try:
-        data = yaml.safe_load(text[3:end])
-    except yaml.YAMLError:
-        return {}
-    return data if isinstance(data, dict) else {}
+    # One parser for skill frontmatter: checks.frontmatter already mirrors
+    # Hermes' BOM stripping and line-anchored closing fence. A second copy
+    # here disagreed with it for a value containing `---`.
+    fm = checks.frontmatter(path)
+    return fm if isinstance(fm, dict) else {}
 
 
 def _register_start_skill(ctx, skill_file: Path | None = None) -> None:

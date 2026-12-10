@@ -73,6 +73,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # This job executes PR-authored code; never leave the token in
+          # .git/config where that code could read it.
+          persist-credentials: false
           # The version-bump guard resolves a merge base against the base ref,
           # so a depth-1 checkout would make it silently skip.
           fetch-depth: 0

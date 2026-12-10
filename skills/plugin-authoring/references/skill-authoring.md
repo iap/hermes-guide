@@ -107,7 +107,8 @@ python tools/check_gates.py
 
 Pass: plugin appears in `hermes plugins list` as enabled; invoking a
 plugin command confirms it loaded; skill appears in
-`hermes skills list` from the intended source; all 12 hermetic gates pass.
+`hermes skills list` from the intended source; every hermetic gate in
+`python tools/check_gates.py --list` passes.
 
 Fail: plugin not listed — check `plugin.yaml` syntax and that the directory is
 on the skills/plugins path; skill not found — check the directory name matches
