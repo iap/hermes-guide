@@ -19,7 +19,7 @@ Run `hermes guide` (or `/hermes-doctor`) **before** pure symptom routing when a 
 |---|---------------|----------|
 | A1 | Baseline shows `x mcp`; user says "something is wrong" | `diagnosing-mcp` (baseline wins over vague text) |
 | A2 | Baseline shows `x hooks` | `diagnosing-hooks` |
-| A3 | Baseline shows `~ memories` (near/over limit) | `diagnosing-memory` |
+| A3 | Baseline shows `~ memories` (near/over limit) | `diagnosing-memories` |
 | A4 | Baseline shows `~ commands` (skill slug shadowing builtin) | `diagnosing-commands` |
 | A5 | Baseline shows `x config` | `hermes-configuration-guide` Step 0, then re-run scope |
 | A6 | Baseline shows `?` (unknown) | treat as unmeasured — resolve home/config via configuration guide; never call unknown "healthy" |

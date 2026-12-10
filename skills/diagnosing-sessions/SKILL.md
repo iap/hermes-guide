@@ -1,7 +1,7 @@
 ---
 name: diagnosing-sessions
 description: Diagnose Hermes session issues — runaway sessions, loop signatures, context bloat, and session management problems.
-version: 1.0.1
+version: 1.0.2
 metadata:
   hermes:
     tags: [hermes, sessions, troubleshooting]
@@ -56,10 +56,20 @@ hermes config path            # verify $HERMES_HOME
 **Cause:** Crash during write, disk full, or concurrent access.
 
 **Fix:**
+First stop the gateway and any other Hermes process holding the database, so nothing writes mid-snapshot.
 ```bash
-cp ~/.hermes/state.db ~/.hermes/state.db.bak
-# Let Hermes recreate:
-rm ~/.hermes/state.db
+home=$(dirname "$(hermes config path)")   # $HERMES_HOME; never assume ~/.hermes
+snap="state.db.$(date +%Y%m%d-%H%M%S).bak"
+# WAL-safe snapshot: a plain cp of state.db can miss committed writes in -wal.
+# Relative names inside $home keep quotes and spaces out of SQLite's parser.
+( cd "$home" && sqlite3 state.db ".backup '$snap'" ) || exit 1
+# integrity_check can print corruption rows while still exiting 0: compare text.
+check=$( cd "$home" && sqlite3 "$snap" "pragma integrity_check;" ) || exit 1
+[ "$check" = "ok" ] || { echo "snapshot integrity: $check"; exit 1; }
+# Only with a verified snapshot and Hermes stopped:
+hermes sessions repair
+# If repair refuses, keep the original database AND its -wal/-shm sidecars,
+# and follow `hermes sessions repair --help` / offline recovery.
 hermes --version
 ```
 

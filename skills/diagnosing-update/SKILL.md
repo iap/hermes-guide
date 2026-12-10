@@ -1,7 +1,7 @@
 ---
 name: diagnosing-update
 description: Diagnose Hermes update issues — stale update lock, dead owner PID, wedged checkout, and update failures.
-version: 1.0.4
+version: 1.0.5
 metadata:
   hermes:
     tags: [hermes, update, troubleshooting]
@@ -46,13 +46,7 @@ hermes update
 **Cause:** Previous update completed but left residue. Harmless.
 
 **Fix:**
-```bash
-# Safe to remove (human confirmation required) — exact paths only:
-rm ~/.hermes/installs/*/source-completion-pending
-rm ~/.hermes/installs/*/source-completion-attempts
-# Then retry:
-hermes update
-```
+Residue alone is safe to clear, but the markers belong to one checkout and the node pin matters on macOS < 13. Use the recipe under [Pending update tail](#pending-update-tail) below: resolve `$HERMES_HOME`, replace the quoted `install_id` placeholder, and restore the pin first on macOS < 13. On other hosts retry with `hermes update`; on macOS < 13 follow the node-toolchain section instead, because a full update can replace the pin.
 
 ### Update layout unrecognized
 
@@ -62,14 +56,11 @@ hermes update
 
 **Fix:**
 ```bash
-hermes config path           # verify $HERMES_HOME
-ls ~/.hermes/installs/       # check install directories
-# If layout is non-standard, prefer hermes update.
-# Manual fallback requires locating the actual install directory first:
-ls ~/.hermes/installs/       # identify the install root
-# Then run from that directory:
-# cd <install-root> && git pull && pip install -e .
+hermes --version             # "Install directory:" is the real checkout
+hermes config path           # $HERMES_HOME/config.yaml
+hermes update                # supported updater (macOS < 13: node-toolchain section first)
 ```
+If the layout is still unrecognized, reinstall with the standard installer (see `installing-hermes`) instead of pulling a guessed directory: entries under `$HERMES_HOME/installs/` are PM dependency environments, not source roots, and a bare `hermes pm install` acts on the running launcher's install, not the shell's directory.
 
 ### macOS < 13 node toolchain issue
 
@@ -91,11 +82,21 @@ ls ~/.hermes/installs/       # identify the install root
 **Cause:** `source-completion-pending` file exists; Hermes tries to finish the update tail. On macOS < 13, clearing it without first restoring the node pin lets the tail re-resolve a v25+ node that cannot load on that host.
 
 **Fix:**
+On macOS < 13, restore the node pin FIRST (section above): clearing the tail
+without it lets the tail re-resolve a v25+ node that cannot load on that host.
 ```bash
-rm ~/.hermes/installs/*/source-completion-pending
-rm ~/.hermes/installs/*/source-completion-attempts
-# Let one uninterrupted hermes command finish
-hermes --version
+home=$(dirname "$(hermes config path)")   # $HERMES_HOME; never assume ~/.hermes
+# Identify the install: `hermes guide update` reports it only once the tail has
+# hit its attempt cap; otherwise find the marker:
+#   find "$home/installs" -name source-completion-pending
+install_id="<install-id>"   # quoted placeholder; replace before running
+[ -d "$home/installs/$install_id" ] || { echo "set install_id first"; exit 1; }
+rm "$home/installs/$install_id/source-completion-pending"
+rm "$home/installs/$install_id/source-completion-attempts"
+# Let an ordinary command run the startup path to completion; --version
+# bypasses startup recovery and cannot finish the tail:
+hermes doctor
+hermes --version                         # verify afterwards
 ```
 
 ## 3. Verification

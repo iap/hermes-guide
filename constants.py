@@ -109,16 +109,16 @@ PROJECT_VENV_ORDER = '"venv", ".venv"'
 # these; tools/check_upstream_drift.py (DRIFT_FACTS) asserts the delimiter and
 # limits against upstream main, where the delimiter lives in
 # tools/memory_tool_store.py (moved there by the 2026-09 refactor).
+BUILTIN_MEMORY_STORES = ("MEMORY.md", "USER.md")
+MEMORY_ENTRY_DELIMITER = "§"
+MEMORY_CHAR_LIMIT_DEFAULT = 2200
+USER_CHAR_LIMIT_DEFAULT = 1375
+
 # Canonical install source for the skills tap, derived from plugin.yaml
 # `homepage` (https://github.com/iap/hermes-guide). Used by check_skills'
 # install-nudge so a fork or rename does not silently break the suggested
 # command. Mirrors homepage; update both together.
 SKILLS_INSTALL_SOURCE = "iap/hermes-guide"
-
-BUILTIN_MEMORY_STORES = ("MEMORY.md", "USER.md")
-MEMORY_ENTRY_DELIMITER = "§"
-MEMORY_CHAR_LIMIT_DEFAULT = 2200
-USER_CHAR_LIMIT_DEFAULT = 1375
 
 # Plugin sub-category directories that use their own discovery/selection keys
 # (memory.provider / context.engine / image_gen.provider / --provider) — NOT plugins.enabled.
@@ -191,7 +191,7 @@ SKILL_FOR_SCOPE = {
     "commands": "diagnosing-commands",
     "hooks": "diagnosing-hooks",
     "plugins": "diagnosing-plugins",
-    "memories": "diagnosing-memory",
+    "memories": "diagnosing-memories",
     "sessions": "diagnosing-triage",
     "storage": "diagnosing-storage",
     "dashboard": "diagnosing-runtime",

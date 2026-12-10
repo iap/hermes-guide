@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import shlex
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -186,6 +187,35 @@ def selftest() -> int:
                 assert "SECRETvalue" not in out, (quote, backslashes, newline, out)
                 assert MARK_BAD + " next" in out, (quote, backslashes, newline, out)
                 count += 1
+    # A single long value must not backtrack catastrophically AND must still be
+    # masked. These exercise _CRED_VALUE through every path (assignment, flag,
+    # bearer, curl -u, quoted) rather than a bare token, which never reaches it.
+    long_cases = [
+        ("API_KEY=", "x" * 20000, "API_KEY=***"),
+        ("--password ", "y" * 20000, "--password ***"),
+        ("TOKEN: Bearer ", "z" * 20000, "TOKEN:***"),
+        ("-u ", "a" * 20000 + ":b", "-u ***"),
+        ('PASSWORD="', "q" * 20000 + '"', "PASSWORD=***"),
+    ]
+    for prefix, value, expected in long_cases:
+        started = time.monotonic()
+        out = checks._redact_hook_output(prefix + value)
+        elapsed = time.monotonic() - started
+        assert elapsed < 5.0, f"redaction took {elapsed:.1f}s on {prefix!r} + a 20 KB value"
+        # Exact output, not just absence of a long run: a matcher that leaks a
+        # short suffix would still pass a substring check.
+        assert out == expected, (prefix, out)
+        count += 1
+    # A credential name longer than any internal bound is still masked.
+    out = checks._redact_hook_output("PASSWORD" + "A" * 65 + "=s3cr3t-value")
+    assert "s3cr3t-value" not in out, out
+    count += 1
+    # Over-budget output is replaced by a notice, never a partially-masked prefix.
+    oversize = "S" * 40000
+    out = checks._redact_hook_output('PASSWORD="' + oversize + '"')
+    assert oversize[:200] not in out and "omitted" in out, out[:120]
+    count += 1
+
     print(f"OK: {count} continued-credential and diagnostic-boundary cases passed")
     return 0
 

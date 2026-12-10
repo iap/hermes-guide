@@ -213,6 +213,9 @@ jobs:
           python tools/check_scope_enumeration.py
 
       - name: No-mutation guard
+        # The selftest runs on EVERY matrix leg and every event (direct pushes
+        # to master included): Windows is the platform that exercises
+        # case-folding, and a push has no run-full-gate.
         run: |
           python tools/check_no_mutation.py --selftest
           python tools/check_no_mutation.py
@@ -420,12 +423,6 @@ jobs:
         if: inputs.run-full-gate
         run: python tests/test_hook_redaction.py
 
-      - name: Mutation guard traversal self-test
-        # Windows is the platform that exercises case-folding; run the
-        # traversal/exclusion table on every matrix leg, not only ubuntu.
-        if: inputs.run-full-gate
-        run: python tools/check_no_mutation.py --selftest
-
       - name: Finding-contract regression test
         # AST scan of checks.py plus run_all() fixtures - no Hermes, no
         # $HERMES_HOME. Pins stable ids and registry-expanded impact/fix.
@@ -558,11 +555,11 @@ jobs:
           python tools/check_release_tag_gate.py --version "$proposed"
 
       - name: Tag version-gap gate regression
-        # Tag-time gap protection must stay tested on PRs too.
+        # Tag-time gap protection must stay tested on PRs too; the
+        # behavioral case runs once, in the release-tag step below.
         if: runner.os == 'Linux' && matrix.python-version == '3.11'
         run: |
           python tools/check_tag_version_gap.py --selftest
-          python tools/test_check_tag_version_gap.py
 
       - name: Release-tag gate regression
         # Hermetic: mocked git, no network. Runs on every PR, not only version bumps.

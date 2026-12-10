@@ -1,7 +1,7 @@
 ---
 name: diagnosing-memories
 description: Diagnose Hermes memory store issues — MEMORY.md/USER.md over-limit, duplicates, mis-targeted entries, and undated dynamic stores.
-version: 1.0.1
+version: 1.0.2
 metadata:
   hermes:
     tags: [hermes, memory, troubleshooting]
@@ -88,6 +88,17 @@ mkdir -p ~/.hermes/memories
 # Hermes creates stores on first memory write
 hermes  # start a session
 ```
+
+### Unreadable store file
+
+**Symptom:** `hermes guide` reports `MEMORY.md: unreadable (PermissionError)` or `(UnicodeDecodeError)`.
+
+**Cause:** Wrong file permissions, or the store is not valid UTF-8.
+
+**Fix:**
+- POSIX: `chmod 600 "$HERMES_HOME/memories/"*.md`
+- Windows: `icacls "$env:HERMES_HOME\memories\*.md" /grant:r "$env:USERNAME:F"`
+- Encoding: re-save the file as UTF-8. A permission fix does not resolve an encoding error.
 
 ## 3. Verification
 

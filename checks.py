@@ -355,20 +355,24 @@ def frontmatter(path):
         return None
     if not text.startswith("---"):
         return {}
-    parts = text.split("---", 2)
-    if len(parts) < 3:
+    # Upstream closes the fence on a LINE-anchored ``\n---\s*\n``
+    # (agent/skill_utils.py::parse_frontmatter), not on the first ``---``
+    # substring: a quoted value containing ``---`` must not truncate the block.
+    end_match = re.search(r"\n---\s*\n", text[3:])
+    if not end_match:
         return {}
+    yaml_text = text[3 : end_match.start() + 3]
     try:
         # PyYAML's SafeLoader is pure Python; the C loader is materially
         # faster across a large skills tree and is still a safe loader.
         fm = yaml.load(  # nosec B506 - CSafeLoader/SafeLoader are safe loaders
-            parts[1], Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+            yaml_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)
         )
     except Exception:
         # Mirror Hermes' parse_frontmatter fallback: recover key:value lines
         # from malformed YAML so a recoverable `name:` is not lost.
         fm = {}
-        for line in parts[1].strip().split("\n"):
+        for line in yaml_text.strip().split("\n"):
             if ":" in line:
                 key, value = line.split(":", 1)
                 fm[key.strip()] = value.strip()
@@ -869,9 +873,6 @@ def _skill_matches_platform(fm):
     return False
 
 
-_MIRROR_GATES = "platforms only"
-
-
 def _skill_command_name(dirpath, fm, skills_root):
     """Name a skill registers as a bare slash command, or ``""`` for none.
 
@@ -1163,19 +1164,27 @@ _CRED_WORDS = (
 
 # A credential key is a bare name (`API_KEY`), a quoted JSON name
 # (`"api_key"`), or an explicit flag (`--api-key`).
-_CRED_KEY = r'"?[A-Z0-9_-]*(?:' + _CRED_WORDS + r')[A-Z0-9_-]*"?'
+# The leading lookbehind anchors a match at the START of a name run. Without it,
+# every position inside a long run retried the whole word alternation, which was
+# quadratic on a multi-KB token; with it, the run is scanned once and the name
+# length stays unbounded (a 65+ char name must still be recognised).
+_CRED_KEY = r'(?<![A-Za-z0-9_-])"?[A-Z0-9_-]*(?:' + _CRED_WORDS + r')[A-Z0-9_-]*"?'
 # `--user`/`--username` and curl's `--proxy-user` carry HTTP auth too; keep
 # them separate so `--user-agent` is not mistaken for a credential flag.
 _CRED_FLAG_KEY = (
-    r'(?:--(?!auth[-_]?(?:mode|type|method)(?:[\s=]|$))[A-Z0-9_-]*(?:' + _CRED_WORDS + r')[A-Z0-9_-]*'
+    r'(?:(?<![\w-])--(?!auth[-_]?(?:mode|type|method)(?:[\s=]|$))[A-Z0-9_-]*(?:' + _CRED_WORDS + r')[A-Z0-9_-]*'
     r'|--(?:proxy-)?user(?:name)?)'
 )
 
 # A shell word may concatenate adjacent bare, quoted and escaped segments
 # (`top'secret'`, `top\ secret`). Consume every segment but stop at an
 # unescaped separator so the next argument is left intact.
+# The bare run is ONE character per outer iteration (and the Bearer branch is
+# atomic) on purpose: a `(?:[^\s...]+)+` shape lets one long unbroken token be
+# partitioned exponentially many ways, which stalled redaction of a 20 KB
+# doctor line for tens of seconds.
 _CRED_VALUE = (
-    r'(?:"(?:(?!\n[ \t]*[\u2717\u26a0])(?:[^"\\]|\\.))*"|\'[^\']*\'|Bearer\s+\S+|(?:\\.|[^\s,;\'"\\])+)+'
+    r'(?:"(?:(?!\n[ \t]*[\u2717\u26a0])(?:[^"\\]|\\.))*"|\'[^\']*\'|(?>Bearer\s+\S+)|(?:\\.|[^\s,;\'"\\]))+'
 )
 
 # Ordinary keys need a real `:` or `=` separator. Requiring it is what stops
@@ -1209,10 +1218,16 @@ _BEARER_RE = re.compile(
 # not tied to an Authorization header.
 _BEARER_TOKEN_RE = re.compile(
     r'(?i)(?<![\w-])(?:"?Bearer"?|--oauth2-bearer)[ \t]+'
-    r'(?P<val>(?:"(?:[^"\\\r\n]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[^\s"\']+)+)'
+    r'(?P<val>(?:"(?:[^"\\\r\n]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[^\s"\'])+)'
 )
 _PROVIDER_KEY_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk[-_][A-Za-z0-9_-]{16,})\b")
 _URL_CRED_RE = re.compile(r"(?i)\b(?P<scheme>[a-z][a-z0-9+.-]*://)[^/@\s]+@")
+
+# Redaction input budget: a DoS backstop, not a display limit. An over-budget
+# stream is replaced by an omission notice instead of being redacted partially:
+# a quoted credential that starts inside the prefix but closes past the cut
+# would otherwise keep its unmasked beginning.
+_REDACT_INPUT_CAP = 32768
 
 _RECORD_MARKERS = "\u2717\u26a0\u2713\u2139"
 _RECORD_BOUNDARY_RE = re.compile(r"[ \t]*[" + _RECORD_MARKERS + r"](?=[ \t\r\n]|$)")
@@ -1347,7 +1362,17 @@ def _redact_hook_output(text):
     stdout cannot be copied through. Hook names, the script path and the
     ✗/⚠ markers are preserved; only the credential VALUE is replaced — never
     the rest of the line.
+
+    The regex set runs over a BOUNDED input (``_REDACT_INPUT_CAP``). An
+    over-budget stream is replaced by a fixed omission notice containing no raw
+    output: redacting only a prefix could leave a quoted credential's beginning
+    unmasked when its closing quote lies past the cut.
     """
+    if len(text) > _REDACT_INPUT_CAP:
+        return (
+            f"[{len(text)} chars of hooks-doctor output omitted: "
+            f"over the {_REDACT_INPUT_CAP}-char redaction budget]"
+        )
     if not text:
         return text
 
@@ -3082,8 +3107,9 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         ("Every Hermes launch still owes the source-update repair, so launches "
         "warn or burn minutes in the retry loop until the tail is finished."),
         ("Follow `diagnosing-update`: confirm the node pin is host-compatible, "
-        "clear the reported `source-completion-*` markers, then run one "
-        "uninterrupted `hermes --version`."),
+        "clear the reported `source-completion-*` markers, then run an ordinary "
+        "`hermes` command (`--version` skips startup recovery and cannot finish "
+        "the tail)."),
     ),
     "FAST_MODE_UNRESOLVED": (
         "fast mode skipped a surface",
@@ -3773,15 +3799,17 @@ def check_dashboard():
                 installed_node = None
         if isinstance(pkgs.get("npm"), dict):
             installed_npm = pkgs["npm"].get("version")
-    except Exception:
-        facts = None
+    except Exception:  # nosec B110
+        # Best-effort read: an unreadable facts.json leaves installed_* unset.
+        pass
     lock_node = None
     try:
         with open(lock_path, "r", encoding="utf-8") as f:
             lock = json.load(f)
         lock_node = lock.get("packages", {}).get("node", {}).get("version")
-    except Exception:
-        lock = None
+    except Exception:  # nosec B110
+        # Best-effort read: an unreadable lock leaves lock_node None.
+        pass
     if installed_node is None and lock_node is not None:
         return {
             "id": "DASHBOARD_NODE_OUTDATED",
@@ -3830,8 +3858,9 @@ def check_dashboard():
         if isinstance(pkg, dict) and isinstance(pkg.get("engines"), dict):
             engines_node = pkg["engines"].get("node")
             engines_npm = pkg["engines"].get("npm")
-    except Exception:
-        pkg = None
+    except Exception:  # nosec B110
+        # Best-effort read: an unreadable package.json leaves engines_* unset.
+        pass
     for installed, req, label in ((installed_node, engines_node, "node"), (installed_npm, engines_npm, "npm")):
         if isinstance(req, str) and installed is None:
             # engines.npm may be a message string (not a version range)
@@ -4220,7 +4249,12 @@ def check_plugin_update():
             + "  (hermes skills install iap/hermes-guide/skills/<name>)"
         )
     if adoption_unknown:
-        detail.append("guide skills adoption: unknown (Hermes home not resolvable)")
+        if home:
+            detail.append(
+                "guide skills adoption: unknown (no skills directory under the Hermes home)"
+            )
+        else:
+            detail.append("guide skills adoption: unknown (Hermes home not resolvable)")
     detail.append("skills tap update: hermes skills tap update iap/hermes-guide")
 
     return {
