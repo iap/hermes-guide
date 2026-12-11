@@ -53,7 +53,13 @@ jobs:
           # No cache on purpose: caching artifacts keyed on the checked-out
           # manifests is a cache-poisoning vector if this ref ever becomes
           # caller-selected (CodeQL flags it). A manual release job can pay
-          # the cost. The checkout above is pinned to master.
+          # the cost. The checkout above is pinned to master. Explicit because
+          # the action default is `auto`, which DOES cache on a hosted
+          # workflow_dispatch runner.
+          enable-cache: "false"
+          # Explicit: since v10.3.3 the default is the Astral mirror; keep the
+          # GitHub release origin for this deterministic release job.
+          download-from-astral-mirror: "false"
 
       - name: Install Hermes Agent
         shell: bash
