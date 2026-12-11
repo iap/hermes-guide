@@ -20,11 +20,6 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  # `gh label create` / `gh label list` are Issues-scoped endpoints. The
-  # permissions reference accepts either permission for them, but labeler's
-  # own docs grant issues: write to create labels (labels-bootstrap.yml does
-  # the same), so both are declared.
-  issues: write
 
 concurrency:
   group: label-pr-metadata-${{ github.event.pull_request.number }}
@@ -32,6 +27,10 @@ concurrency:
 
 jobs:
   metadata:
+    # A fork PR gets a read-only GITHUB_TOKEN under pull_request, so the label
+    # writes are impossible there. Skip explicitly so the check reports
+    # "skipped" instead of failing; same-repository PRs run normally.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -88,31 +87,6 @@ jobs:
                      --body-file "$BODY_FILE" --json)
           echo "labels=$labels" >> "$GITHUB_OUTPUT"
           echo "  derived: $labels"
-
-      - name: Create any missing labels
-        if: steps.derive.outputs.labels != '[]'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          LABELS: ${{ steps.derive.outputs.labels }}
-        run: |
-          set -euo pipefail
-          # labeler.yml references labels that must exist or the action errors, and
-          # a new OS/priority label would otherwise have to be created by hand
-          # before the first matching PR. Create on demand, idempotently.
-          # Space-stripped for the same reason as the apply step: a bare tr ','
-          # split yields " P2" and gh then looks for a label with that leading space.
-          for label in $(python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))' <<< "$LABELS"); do
-            [ -n "$label" ] || continue
-            if ! gh label list --repo "$REPO" --limit 200 --json name \
-                 --jq ".[] | select(.name == \"$label\") | .name" | grep -q .; then
-              gh label create "$label" --repo "$REPO" \
-                --description "Derived from the PR description by label-pr-metadata" \
-                --color "ededed" >/dev/null
-              echo "  created label: $label"
-            fi
-          done
-
       - name: Apply labels
         if: steps.derive.outputs.labels != '[]'
         env:
