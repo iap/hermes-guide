@@ -186,9 +186,8 @@ release-related change (the authoritative, always-current source is
    `git tag -s v<plugin.yaml version> master` (local `tag.gpgsign true`
    makes this the default; same SSH key as commit signing — if `git tag -s`
    falls back to GPG or fails, configure `gpg.format=ssh` and
-   `user.signingkey` first). Set
-   `git config gpg.ssh.allowedSignersFile .github/allowed_signers`, then
-   run `git tag -v v<version> 1>/dev/null` and confirm its first (stderr)
+   `user.signingkey` first). Then run
+   `git tag -v v<version> 1>/dev/null` and confirm its first (stderr)
    line starts with `Good "git" signature for` — stdout carries the tag
    payload, so an unredirected check can show `object ...` even for a valid
    tag. Then push `v<plugin.yaml version>` to master,
@@ -199,8 +198,8 @@ release-related change (the authoritative, always-current source is
    that clone, then re-run `python tools/check_release_readiness.py` here.
 8. **Verify the release**: `release.yml` fails closed unless the tag matches
    plugin.yaml, the tagged commit is on master, every tag has a changelog
-   section, and the tag is annotated + SSH-signed (verifier line first,
-   against `.github/allowed_signers`). Confirm with
+   section, and the tag is annotated (the tag ruleset enforces the
+   signature). Confirm with
    `gh release view v<version>` after creation.
 
 The full procedure, including readiness verdicts and the drift audit, is

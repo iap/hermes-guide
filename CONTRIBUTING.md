@@ -435,8 +435,8 @@ The changelog section ships **inside the version-bump PR**, not on the tag.
    tag (`git tag -s v<plugin.yaml version> master`, or `tag.gpgsign true`
    locally — same SSH key as commit signing); `release.yml` verifies the tag
    matches `plugin.yaml`, that the tagged commit is on master, that every tag
-   has a section, and that the tag is annotated + signed (verifier line first,
-   against `.github/allowed_signers`).
+   has a section, and that the tag is annotated (the tag ruleset
+   enforces the signature).
 4. Re-pin the upstream catalog listing. Its `sha` and `version` live in
    `plugin-catalog/hermes-guide.yaml` in `NousResearch/hermes-agent`, and they
    follow the tag, not the merge commit: `sha` is
