@@ -1,7 +1,7 @@
 ---
 name: diagnosing-gateway
 description: Diagnose Hermes gateway and messaging platform issues — bot not responding, platform allowlist confusion, token validation, gateway connectivity, and multi-platform setup.
-version: 1.1.14
+version: 1.1.15
 metadata:
   hermes:
     tags: [hermes, gateway, messaging, troubleshooting]
@@ -57,7 +57,7 @@ INFO tui_gateway.ws: ws closed peer=127.0.0.1:61582 reason=receive_failed messag
 WARNING tools.delegate_tool: Subagent 3 timed out after 990.0s
 ```
 
-Diagnosis: the client pings every 20s and expects a pong in 20s (`dashboard.ws_ping_interval/timeout`, websockets defaults). If the gateway event loop is blocked by one long call (API latency or a tool) for >20s, the ping starves and the client closes first; the gateway then fails to send the `subagent.list` answer. Check the ~120s before the disconnect for a blocking call:
+Diagnosis: `dashboard.ws_ping_interval/timeout` configure the gateway LISTENER, not the TUI client: a loopback listener sends no protocol pings, a non-loopback one uses the configured cadence (default 20/20; an explicit `null`/`0` disables) and tolerates two missed pongs when two cycles fit under the ~100s proxy idle cap (defaults: fails near 60s). The `sent 1011 ... keepalive ping timeout` above is the CLIENT's own websockets transport closing, so the dashboard values are not the client's cadence. The stall model still applies: a long blocking call (API latency or a tool) starves pongs on whichever side pings, the client closes first, and the gateway then fails to send the `subagent.list` answer. Check the ~120s before the disconnect for a blocking call:
 
 ```bash
 hermes logs -n 500 | grep -E "latency=(2[0-9]|[3-9][0-9]|[0-9]{3,})|tool .* completed \(([2-9][0-9]|[0-9]{3,})s"
@@ -143,4 +143,4 @@ Run `hermes gateway start` to start the gateway, then verify with `hermes gatewa
 
 *Facts re-verified 2026-11-06 against the installed Hermes (v0.22.5, `tui_gateway/ws.py` per-connection task reads, `gateway_client` websocket defaults; `hermes logs` keepalive signature) and this repo's `check_gateway_health` in `checks.py`; earlier verification 2026-09-28 against upstream source at commit `cedf4a3d78675283fa93e4e6ea2d6212bf414667` (`hermes_cli/gateway.py`, `hermes_cli/platforms/`). Connectors section verified 2026-10-15 against the installed CLI (`hermes connectors`: list/accounts/connect/rename/disconnect). Re-verify before reuse.*
 
-*Facts re-verified 2026-12-03 against upstream revision `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: in `hermes_cli/gateway_connection.py` the 90s wait raises `GatewayClientError`; `hermes_cli/gateway_runtime_progress.py` sets `MAX_ADAPTIVE_TIMEOUT` to 300.0; the `_owner_pid` function in `hermes_cli/gateway_runtime.py` falls through from a stale `gateway.pid` to `gateway.lock` and rejects a recycled PID by start time; the `private_control_query` function in `hermes_cli/gateway_client.py` handles the control-socket ticket query. The duplicate-owner log line was observed on the local host at v0.23.2+63.gd61cb27.dirty and is not verified at the pinned revision. Re-verified 2026-12-06 at `900453ec`: the timeout raise is at `hermes_cli/gateway_connection.py:318` (moved from 238).*
+*Facts re-verified 2026-12-03 against upstream revision `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: in `hermes_cli/gateway_connection.py` the 90s wait raises `GatewayClientError`; `hermes_cli/gateway_runtime_progress.py` sets `MAX_ADAPTIVE_TIMEOUT` to 300.0; the `_owner_pid` function in `hermes_cli/gateway_runtime.py` falls through from a stale `gateway.pid` to `gateway.lock` and rejects a recycled PID by start time; the `private_control_query` function in `hermes_cli/gateway_client.py` handles the control-socket ticket query. The duplicate-owner log line was observed on the local host at v0.23.2+63.gd61cb27.dirty and is not verified at the pinned revision. Re-verified 2026-12-06 at `900453ec`: the timeout raise is at `hermes_cli/gateway_connection.py:318` (moved from 238). Re-verified 2026-12-10 at `92967c2`: `dashboard.ws_ping_interval/timeout` configure the listener (`hermes_cli/web_server_keepalive.py`): loopback sends no protocol pings, an explicit null/0 disables them, and a peer fails only after two missed pongs when two cycles fit under the ~100s proxy cap; the 1011 close is the client's own transport.*
