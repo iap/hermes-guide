@@ -47,13 +47,19 @@ jobs:
           mkdir -p "$home"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # 10.4.2
         with:
           version: "0.12.13"
           # No cache on purpose: caching artifacts keyed on the checked-out
           # manifests is a cache-poisoning vector if this ref ever becomes
           # caller-selected (CodeQL flags it). A manual release job can pay
-          # the cost. The checkout above is pinned to master.
+          # the cost. The checkout above is pinned to master. Explicit because
+          # the action default is `auto`, which DOES cache on a hosted
+          # workflow_dispatch runner.
+          enable-cache: "false"
+          # Explicit: since v10.3.3 the default is the Astral mirror; keep the
+          # GitHub release origin for this deterministic release job.
+          download-from-astral-mirror: "false"
 
       - name: Install Hermes Agent
         shell: bash
