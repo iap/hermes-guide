@@ -1,7 +1,12 @@
 name: label-prs
 
+# pull_request, not pull_request_target: the repository's Actions policy does
+# not allow pull_request_target (GitHub blocks it by default on public repos),
+# and this workflow does not need its elevated token. The trade-off is that a
+# fork PR gets a read-only GITHUB_TOKEN, so labels cannot be applied there;
+# same-repository PRs (the normal case for this repo) are labelled normally.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -17,8 +22,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # No code checkout: labeler reads PR files via the API, so this is
-      # safe with pull_request_target even for fork PRs.
+      # No code checkout: labeler reads PR files via the API. Under
+      # pull_request the token is read-only for fork PRs, so the action can
+      # only add labels on same-repository PRs.
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
           configuration-path: .github/labeler.yml

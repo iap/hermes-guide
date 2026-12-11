@@ -1,6 +1,6 @@
 name: label-pr-metadata
 
-# OS and priority come from the PR description, which `actions/labeler` v5
+# OS and priority come from the PR description, which `actions/labeler`
 # cannot read: its match surface is changed-files, base-branch and head-branch
 # only, with no title or body matcher. So this is a separate reader for the
 # `## Environment` block the template asks for.
@@ -8,13 +8,23 @@ name: label-pr-metadata
 # The area labels (skills/ci/tooling/documentation/drift) stay in
 # .github/labeler.yml, where changed-files IS the right matcher. The two jobs
 # are complementary, not duplicates.
+#
+# pull_request, not pull_request_target: the repository's Actions policy does
+# not allow pull_request_target (GitHub blocks it by default on public repos).
+# A fork PR therefore gets a read-only GITHUB_TOKEN and cannot be labelled;
+# same-repository PRs (the normal case for this repo) are labelled normally.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited, unlabeled]
 
 permissions:
   contents: read
   pull-requests: write
+  # `gh label create` / `gh label list` are Issues-scoped endpoints. The
+  # permissions reference accepts either permission for them, but labeler's
+  # own docs grant issues: write to create labels (labels-bootstrap.yml does
+  # the same), so both are declared.
+  issues: write
 
 concurrency:
   group: label-pr-metadata-${{ github.event.pull_request.number }}
@@ -25,8 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # No code checkout. The parser runs from the BASE branch (pull_request_target),
-      # so an untrusted PR cannot influence which labels get applied to it. The
+      # No code checkout. The parser runs from the BASE commit, so an
+      # untrusted PR cannot influence which labels get applied to it. The
       # description is read through the API and passed as a file, never executed.
       - name: Resolve the PR description
         id: prbody
@@ -57,7 +67,7 @@ jobs:
           # The parser is fetched from the BASE commit, never from
           # github.event.pull_request.head.sha. A head SHA on a fork is chosen by
           # the PR author, so fetching and executing it here would run their code
-          # under this job's pull-requests:write token. Base is the only SHA whose
+          # under this job's label-write token. Base is the only SHA whose
           # content this workflow is entitled to trust.
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
