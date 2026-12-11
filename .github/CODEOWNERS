@@ -1,0 +1,9 @@
+# Code owners: review-request routing only. GitHub uses this to request
+# reviews; it does not restrict who may comment on a PR or trigger a bot.
+# A ruleset with `require_code_owner_review` would turn it into a merge gate
+# (the current ruleset does not require it).
+* @iap
+
+# Review-policy surfaces stay with the owner explicitly.
+/.coderabbit.yaml @iap
+/AGENTS.md @iap
