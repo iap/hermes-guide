@@ -9,19 +9,13 @@ name: label-pr-metadata
 # .github/labeler.yml, where changed-files IS the right matcher. The two jobs
 # are complementary, not duplicates.
 #
-# pull_request, not pull_request_target: the repository's Actions policy does
-# not allow pull_request_target (GitHub blocks it by default on public repos).
-# A fork PR therefore gets a read-only GITHUB_TOKEN and cannot be labelled;
-# same-repository PRs (the normal case for this repo) are labelled normally.
-#
-# Trust boundary: under pull_request the workflow definition itself - these
-# shell steps included - comes from the PR's merge commit, so a same-repository
-# branch can change or suppress this automation before merge. That is accepted:
-# such an author already holds write access, and fork PRs get a read-only token
-# (and are skipped below). The BASE_SHA pin guarantees only that the parser
-# that runs is the base commit's, never the PR's own code.
+# pull_request_target: the workflow definition is read from the base branch,
+# so a PR cannot change or suppress this automation, and the run happens even
+# for conflicted PRs. Safe because nothing from the PR is checked out or
+# executed - the description is read through the API and parsed as data. The
+# repository's Actions policy allows this event for this workflow only.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, edited, unlabeled]
 
 permissions:
@@ -34,10 +28,6 @@ concurrency:
 
 jobs:
   metadata:
-    # A fork PR gets a read-only GITHUB_TOKEN under pull_request, so the label
-    # writes are impossible there. Skip explicitly so the check reports
-    # "skipped" instead of failing; same-repository PRs run normally.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -71,10 +61,9 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           # The parser is fetched from the BASE commit, never from
-          # github.event.pull_request.head.sha. This pins what actually runs:
-          # the parser's content is the base commit's, so a PR cannot change
-          # the parsing logic. It does not pin this workflow's own steps -
-          # see the trust-boundary note at the top of the file.
+          # github.event.pull_request.head.sha: the head SHA is chosen by the
+          # PR author, so fetching and executing it would run their code under
+          # this job's label-write token.
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail

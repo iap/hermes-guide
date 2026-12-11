@@ -1,16 +1,12 @@
 name: label-prs
 
-# pull_request, not pull_request_target: the repository's Actions policy does
-# not allow pull_request_target (GitHub blocks it by default on public repos),
-# and this workflow does not need its elevated token. The trade-off is that a
-# fork PR gets a read-only GITHUB_TOKEN, so labels cannot be applied there;
-# same-repository PRs (the normal case for this repo) are labelled normally.
-#
-# Trust boundary: the workflow definition and .github/labeler.yml are read from
-# the PR's merge commit. Accepted for the same reason - a same-repository author
-# already holds write access, and fork PRs get a read-only token (skipped below).
+# pull_request_target: the workflow definition and .github/labeler.yml are read
+# from the base branch, so a PR cannot change the code that labels it, and the
+# run happens even for conflicted PRs. Safe because nothing from the PR is
+# checked out or executed - labeler only reads PR files through the API. The
+# repository's Actions policy allows this event for this workflow only.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -23,16 +19,11 @@ concurrency:
 
 jobs:
   label:
-    # A fork PR gets a read-only GITHUB_TOKEN under pull_request, so the action
-    # cannot add labels there. Skip explicitly so the check reports "skipped"
-    # instead of failing; same-repository PRs run normally.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # No code checkout: labeler reads PR files via the API. Under
-      # pull_request the token is read-only for fork PRs, so the action can
-      # only add labels on same-repository PRs.
+      # No code checkout: labeler reads PR files via the API, so this is
+      # safe with pull_request_target even for fork PRs.
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
           configuration-path: .github/labeler.yml
