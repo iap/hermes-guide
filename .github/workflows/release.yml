@@ -39,10 +39,7 @@ jobs:
 
       - name: Tag must be annotated
         # A lightweight tag carries no tag object; require an annotated tag
-        # so the release ref names a signable object. Signature enforcement
-        # is the Default-Tag ruleset required_signatures rule, verified by
-        # GitHub against the pusher registered keys at push time - this
-        # workflow does not re-verify it.
+        # so the release ref names a signable object.
         run: |
           object_type="$(git cat-file -t "$GITHUB_REF_NAME" 2>/dev/null || echo none)"
           if [ "$object_type" != "tag" ]; then
@@ -58,7 +55,24 @@ jobs:
             echo "::error::signed tag name $signed_tag_name does not match release ref $GITHUB_REF_NAME"
             exit 1
           fi
-          echo "tag $GITHUB_REF_NAME is annotated and signed"
+          echo "tag $GITHUB_REF_NAME is annotated"
+
+      - name: Tag signature must be GitHub-verified
+        # required_signatures on the Default-Tag ruleset blocks unsigned
+        # tags at push time, but do not trust that alone: re-check
+        # GitHub's own verification of the tag object (against the
+        # pusher's registered keys) so an unsigned tag can never
+        # publish. No key list lives in this repository.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)"
+          verdict="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '"\(.verification.verified) \(.verification.reason)"')"
+          if [ "${verdict%% *}" != "true" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not GitHub-verified (${verdict#* })"
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME signature is GitHub-verified"
 
       - name: Tagged commit must be on master with passing checks
         env:

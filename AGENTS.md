@@ -187,7 +187,9 @@ release-related change (the authoritative, always-current source is
    makes this the default; same SSH key as commit signing — if `git tag -s`
    falls back to GPG or fails, configure `gpg.format=ssh` and
    `user.signingkey` first). Then run
-   `git tag -v v<version> 1>/dev/null` and confirm its first (stderr)
+   `git tag -v v<version> 1>/dev/null` (a fresh clone must point
+   `gpg.ssh.allowedSignersFile` at a local allowed-signers file - the
+   repository ships none) and confirm its first (stderr)
    line starts with `Good "git" signature for` — stdout carries the tag
    payload, so an unredirected check can show `object ...` even for a valid
    tag. Then push `v<plugin.yaml version>` to master,
