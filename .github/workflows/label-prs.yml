@@ -5,6 +5,10 @@ name: label-prs
 # and this workflow does not need its elevated token. The trade-off is that a
 # fork PR gets a read-only GITHUB_TOKEN, so labels cannot be applied there;
 # same-repository PRs (the normal case for this repo) are labelled normally.
+#
+# Trust boundary: the workflow definition and .github/labeler.yml are read from
+# the PR's merge commit. Accepted for the same reason - a same-repository author
+# already holds write access, and fork PRs get a read-only token (skipped below).
 on:
   pull_request:
     types: [opened, synchronize, reopened]
