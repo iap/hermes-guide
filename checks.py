@@ -792,22 +792,34 @@ def check_skills():
             installed.add((fm or {}).get("name") or os.path.basename(dirpath.rstrip(os.sep)))
         missing = sorted(guide_names - installed)
         if missing:
-            # One complete command per skill, no shell loop and no variable:
-            # `for ...; do ...; done` is bash-only and unusable from cmd.exe or
-            # PowerShell on native Windows. Quote each name because a legal
-            # frontmatter name may contain spaces.
-            cmd = "; ".join(
+            # One standalone command per skill. A `for ...; do ...; done` loop
+            # is bash-only, and `;`-joined batches are not portable either:
+            # cmd.exe has no `;` separator and expands %VAR%. Each hint is its
+            # own detail line, and only names that can be quoted literally in
+            # every supported shell become commands.
+            def installable(name: str) -> bool:
+                return re.fullmatch(r"[A-Za-z0-9 ._-]+", name) is not None
+
+            commands = [
                 f'hermes skills install "{constants.SKILLS_INSTALL_SOURCE}/skills/{s}"'
-                for s in missing
-            )
+                for s in missing if installable(s)
+            ]
+            unsafe = [s for s in missing if not installable(s)]
+            detail = [f"skills directory: {skills_root}", *commands]
+            if unsafe:
+                detail.append(
+                    "cannot render a safe install command for: "
+                    + ", ".join(repr(s) for s in unsafe)
+                    + f" - install from the tap: hermes skills tap add {constants.SKILLS_INSTALL_SOURCE}"
+                )
             return {
                 "status": "informational",
                 "reason": (
                     f"{seen} skill(s) present with valid frontmatter; "
                     f"guide skills: {len(guide_names) - len(missing)}/{len(guide_names)} installed — "
-                    f"install the rest: {cmd}"
+                    "run the missing install commands one at a time (each is a separate detail line)"
                 ),
-                "detail": skills_root,
+                "detail": detail,
             }
 
     return {"status": "healthy", "reason": f"{seen} skill(s) present with valid frontmatter", "detail": skills_root}
@@ -2129,7 +2141,7 @@ _MEM_ENV_LEAD = re.compile(
     r"(?=\s*:|\s+(?:builds?|runs?|uses?|lives?|is|are|has|requires?|needs?|"
     r"deploys?|targets?|fails?|passes?|breaks?)\b)"
     r"|user\s+(?:auth(?:entication)?|session|accounts?|database|api|cli|config)\b"
-    r"|(?:/Users/|/home/|~/|https?://|[A-Za-z]:[\\/]|\\\\[^\s\\/]+[\\/])"
+    r"|(?:/Users/|/home/|~/|https?://|[A-Za-z]:[\\/]|[\\/]{2}[^\\s\\/]+[\\/])"
     r")",
     re.IGNORECASE,
 )

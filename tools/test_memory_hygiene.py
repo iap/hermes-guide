@@ -169,11 +169,12 @@ def case_env_windows_paths(td: Path) -> None:
     _store(home, "USER.md", [
         "C:/work/hermes-guide is the checkout.",
         r"\\fileserver\share\hermes-guide is the checkout.",
+        "//buildbox/drop/artifacts is where builds land.",
         "User prefers concise responses.",
     ])
     r = _run(checks)
     detail = r["detail"] or []
-    assert any("2 entries read" in d and "MEMORY.md" in d for d in detail), r
+    assert any("3 entries read" in d and "environment/project context" in d for d in detail), r
 
 
 def case_project_hyphen_not_flagged(td: Path) -> None:
