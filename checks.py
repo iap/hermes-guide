@@ -2141,7 +2141,7 @@ _MEM_ENV_LEAD = re.compile(
     r"(?=\s*:|\s+(?:builds?|runs?|uses?|lives?|is|are|has|requires?|needs?|"
     r"deploys?|targets?|fails?|passes?|breaks?)\b)"
     r"|user\s+(?:auth(?:entication)?|session|accounts?|database|api|cli|config)\b"
-    r"|(?:/Users/|/home/|~/|https?://|[A-Za-z]:[\\/]|[\\/]{2}[^\\s\\/]+[\\/])"
+    r"|(?:/Users/|/home/|~/|https?://|[A-Za-z]:[\\/]|[\\/]{2}[^\s\\/]+[\\/])"
     r")",
     re.IGNORECASE,
 )
