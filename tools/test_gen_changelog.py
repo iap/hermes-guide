@@ -56,12 +56,16 @@ def _git(root: Path, *args: str) -> None:
 def _file_url(path: Path) -> str:
     """A file:// URL git accepts on every platform.
 
-    ``Path.as_uri()`` yields ``file:///C:/...`` on Windows, and Git for
-    Windows reads the third slash as a leading path separator
-    (``/C:/...``) and refuses the repository. The two-slash form works
-    on Windows and POSIX.
+    Keep ``as_uri()``'s percent-encoding: a temp path may contain spaces,
+    ``%`` or ``#`` and a raw path would be re-interpreted by git. On
+    Windows ``as_uri()`` yields ``file:///C:/...``, which Git for Windows
+    reads as ``/C:/...`` and refuses; the two-slash form works there and
+    POSIX keeps its ``file:///home/...`` form unchanged.
     """
-    return "file://" + path.as_posix()
+    uri = path.as_uri()
+    if re.match(r"^file:///[A-Za-z]:/", uri):
+        uri = "file://" + uri[len("file:///"):]
+    return uri
 
 
 def _commit(root: Path, message: str) -> None:
