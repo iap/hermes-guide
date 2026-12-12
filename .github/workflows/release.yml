@@ -58,11 +58,12 @@ jobs:
           echo "tag $GITHUB_REF_NAME is annotated"
 
       - name: Tag signature must be GitHub-verified
-        # required_signatures on the Default-Tag ruleset blocks unsigned
-        # tags at push time, but do not trust that alone: re-check
-        # GitHub's own verification of the tag object (against the
-        # pusher's registered keys) so an unsigned tag can never
-        # publish. No key list lives in this repository.
+        # required_signatures (also active on the Default-Tag ruleset) is
+        # documented for commits pushed to matching refs, not the tag
+        # object's own signature, so it cannot be relied on to reject an
+        # unsigned tag. Re-check GitHub's verification of the tag object
+        # (against the pusher's registered keys) so an unsigned tag can
+        # never publish. No key list lives in this repository.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

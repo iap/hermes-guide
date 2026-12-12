@@ -200,8 +200,9 @@ release-related change (the authoritative, always-current source is
    that clone, then re-run `python tools/check_release_readiness.py` here.
 8. **Verify the release**: `release.yml` fails closed unless the tag matches
    plugin.yaml, the tagged commit is on master, every tag has a changelog
-   section, and the tag is annotated (the tag ruleset enforces the
-   signature). Confirm with
+   section, and the tag is annotated with a GitHub-verified signature (the
+   tag ruleset's required_signatures covers commits, not the tag object).
+   Confirm with
    `gh release view v<version>` after creation.
 
 The full procedure, including readiness verdicts and the drift audit, is
