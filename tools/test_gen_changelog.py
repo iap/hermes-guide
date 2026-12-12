@@ -53,6 +53,21 @@ def _git(root: Path, *args: str) -> None:
     )
 
 
+def _file_url(path: Path) -> str:
+    """A file:// URL git accepts on every platform.
+
+    Keep ``as_uri()``'s percent-encoding: a temp path may contain spaces,
+    ``%`` or ``#`` and a raw path would be re-interpreted by git. On
+    Windows ``as_uri()`` yields ``file:///C:/...``, which Git for Windows
+    reads as ``/C:/...`` and refuses; the two-slash form works there and
+    POSIX keeps its ``file:///home/...`` form unchanged.
+    """
+    uri = path.as_uri()
+    if re.match(r"^file:///[A-Za-z]:/", uri):
+        uri = "file://" + uri[len("file:///"):]
+    return uri
+
+
 def _commit(root: Path, message: str) -> None:
     (root / "f.txt").write_text(message, encoding="utf-8")
     _git(root, "add", "f.txt")
@@ -323,7 +338,7 @@ def _cases() -> list[tuple[str, Callable[[], str | None]]]:
             _git(root, "commit", "-m", "track fixture files")
             _git(root, "-c", "tag.gpgsign=false", "tag", "v1.0.0")
             clone = Path(tmp) / "clone"
-            _git(Path(tmp), "clone", "--depth", "1", root.as_uri(), str(clone))
+            _git(Path(tmp), "clone", "--depth", "1", _file_url(root), str(clone))
             code, out = _run(clone, "--check")
             if code != 2:
                 return f"shallow clone expected 2, got {code}: {out}"
