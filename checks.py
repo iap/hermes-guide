@@ -32,7 +32,6 @@ import json
 import os
 import pathlib
 import re
-import shlex
 import stat
 import subprocess
 import sys
@@ -793,18 +792,34 @@ def check_skills():
             installed.add((fm or {}).get("name") or os.path.basename(dirpath.rstrip(os.sep)))
         missing = sorted(guide_names - installed)
         if missing:
-            # Quote each name: a legal frontmatter name may contain spaces,
-            # which would word-split the loop into broken install targets.
-            loop = " ".join(shlex.quote(s) for s in missing)
-            cmd = f'for s in {loop}; do hermes skills install "{constants.SKILLS_INSTALL_SOURCE}/skills/$s"; done'
+            # One standalone command per skill. A `for ...; do ...; done` loop
+            # is bash-only, and `;`-joined batches are not portable either:
+            # cmd.exe has no `;` separator and expands %VAR%. Each hint is its
+            # own detail line, and only names that can be quoted literally in
+            # every supported shell become commands.
+            def installable(name: str) -> bool:
+                return re.fullmatch(r"[A-Za-z0-9 ._-]+", name) is not None
+
+            commands = [
+                f'hermes skills install "{constants.SKILLS_INSTALL_SOURCE}/skills/{s}"'
+                for s in missing if installable(s)
+            ]
+            unsafe = [s for s in missing if not installable(s)]
+            detail = [f"skills directory: {skills_root}", *commands]
+            if unsafe:
+                detail.append(
+                    "cannot render a safe install command for: "
+                    + ", ".join(repr(s) for s in unsafe)
+                    + f" - install from the tap: hermes skills tap add {constants.SKILLS_INSTALL_SOURCE}"
+                )
             return {
                 "status": "informational",
                 "reason": (
                     f"{seen} skill(s) present with valid frontmatter; "
                     f"guide skills: {len(guide_names) - len(missing)}/{len(guide_names)} installed — "
-                    f"install the rest: {cmd}"
+                    "run the missing install commands one at a time (each is a separate detail line)"
                 ),
-                "detail": skills_root,
+                "detail": detail,
             }
 
     return {"status": "healthy", "reason": f"{seen} skill(s) present with valid frontmatter", "detail": skills_root}
@@ -1913,7 +1928,11 @@ def _user_dir_notes(manifests, plugins_root, enabled, disabled):
         if getattr(manifest, "source", "") != "user":
             continue
         path = getattr(manifest, "path", "") or ""
-        if os.path.dirname(os.path.abspath(path)) != os.path.abspath(plugins_root):
+        # normcase: on Windows $HERMES_HOME is commonly spelled with different
+        # casing than the manifest path (C:\Users\... vs c:\users\...), and a
+        # raw string compare would silently drop every opt-in note.
+        if (os.path.normcase(os.path.dirname(os.path.abspath(path)))
+                != os.path.normcase(os.path.abspath(plugins_root))):
             continue
         kind = getattr(manifest, "kind", "") or ""
         if kind in {"exclusive", "model-provider"}:
@@ -2122,7 +2141,7 @@ _MEM_ENV_LEAD = re.compile(
     r"(?=\s*:|\s+(?:builds?|runs?|uses?|lives?|is|are|has|requires?|needs?|"
     r"deploys?|targets?|fails?|passes?|breaks?)\b)"
     r"|user\s+(?:auth(?:entication)?|session|accounts?|database|api|cli|config)\b"
-    r"|(?:/Users/|/home/|~/|[A-Za-z]:\\|https?://)"
+    r"|(?:/Users/|/home/|~/|https?://|[A-Za-z]:[\\/]|[\\/]{2}[^\s\\/]+[\\/])"
     r")",
     re.IGNORECASE,
 )

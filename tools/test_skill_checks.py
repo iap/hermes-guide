@@ -128,6 +128,42 @@ def main(argv: list[str]) -> int:
         if any("malformed-yaml" in d for d in sdetail):
             failures.append("malformed-yaml (recoverable name) reported as broken")
 
+        # (2b) the guide-skill install hint is one command per skill, never a
+        # bash loop or a `;` batch: `for ...; do ...; done` is unusable from
+        # cmd.exe or PowerShell, a name with a space must stay quoted, and a
+        # name carrying shell metacharacters must not become a runnable line.
+        nudge_home = Path(td) / "nudge-home"
+        _write(
+            nudge_home / "skills/installed/SKILL.md",
+            "---\nname: installed\ndescription: ok\n---\nbody\n",
+        )
+        saved_names = checks._plugin_skill_names
+        checks._plugin_skill_names = lambda: {"installed", "alpha", "beta gamma", 'bad"name'}
+        try:
+            checks._store().clear()
+            checks._hermes_home_from_library = lambda: str(nudge_home)
+            nr = checks.check_skills()
+        finally:
+            checks._plugin_skill_names = saved_names
+            checks._hermes_home_from_library = lambda: str(home)
+            # _iter_skills caches under "skills"; drop the nudge-home walk so
+            # the collision checks below see the original fixture again.
+            checks._store().clear()
+        nreason = str(nr.get("reason") or "")
+        ndetail = [str(d) for d in (nr.get("detail") or [])]
+        if nr.get("status") != "informational":
+            failures.append(f"guide-skill nudge unexpected: {nr!r}")
+        if "for s in" in nreason or "$s" in nreason or "hermes skills install" in nreason:
+            failures.append(f"install hint still embeds commands in reason: {nreason!r}")
+        for name in ("alpha", "beta gamma"):
+            line = f'hermes skills install "iap/hermes-guide/skills/{name}"'
+            if line not in ndetail:
+                failures.append(f"install hint missing detail line {line!r}: {ndetail!r}")
+        if any('bad"name' in d and "hermes skills install" in d for d in ndetail):
+            failures.append(f"unsafe name became a runnable command: {ndetail!r}")
+        if not any('bad"name' in d and "tap add" in d for d in ndetail):
+            failures.append(f"unsafe name has no fallback diagnostic: {ndetail!r}")
+
         # (3) collision messages carry versions and skip archived copies.
         # The `category/foo` copy is nameless, so the loader-faithful fallback
         # registers it too: two collisions (category/foo vs foo, and
