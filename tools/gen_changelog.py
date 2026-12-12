@@ -399,7 +399,7 @@ def write_upcoming() -> int:
     # Sections lifted out of the existing file still carry their separating
     # blank line; a freshly formatted one does not.
     body = "\n".join(text.rstrip("\n") + "\n" for text in merged.values())
-    out.write_text(header + body, encoding="utf-8")
+    out.write_text(header + body, encoding="utf-8", newline="\n")
     print(f"OK: {out.relative_to(REPO)} — {tag} ({len(commits)} commit(s), "
           f"{len(merged)} release(s))")
     return 0
@@ -538,7 +538,7 @@ def main(argv: list[str]) -> int:
 
     changelog = header + "\n".join(sections)
     out = REPO / "CHANGELOG.md"
-    out.write_text(changelog, encoding="utf-8")
+    out.write_text(changelog, encoding="utf-8", newline="\n")
     print(f"OK: {out.relative_to(REPO)} ({len(sections)} release(s))")
     return 0
 

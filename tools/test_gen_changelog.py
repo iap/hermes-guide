@@ -684,6 +684,32 @@ def _cases() -> list[tuple[str, Callable[[], str | None]]]:
             return "gen_changelog.py still calls date.today()"
         return None
 
+    def changelog_is_written_with_lf_only() -> str | None:
+        """Both writers must force LF, or Windows produces a CRLF working tree.
+
+        Path.write_text in text mode translates every ``\\n`` to ``os.linesep``;
+        on Windows that rewrote the whole file on each generation.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _fixture(root)
+            _commit(root, "feat(api): line endings (#1)")
+            code, out = _run(root, "--upcoming")
+            if code != 0:
+                return f"--upcoming expected 0, got {code}: {out}"
+            data = (root / "CHANGELOG.md").read_bytes()
+            if b"\r\n" in data:
+                return "--upcoming wrote CRLF line endings"
+            _git(root, "-c", "tag.gpgsign=false", "tag", "v1.0.0")
+            (root / "CHANGELOG.md").write_text(HEADER, encoding="utf-8")
+            code, out = _run(root)
+            if code != 0:
+                return f"all-releases expected 0, got {code}: {out}"
+            data = (root / "CHANGELOG.md").read_bytes()
+            if b"\r\n" in data:
+                return "all-releases wrote CRLF line endings"
+        return None
+
     return [
         ("--upcoming then --check is clean", check_clean_after_upcoming),
         ("a BOM-prefixed subject keeps its type", bom_prefixed_subject_keeps_its_type),
@@ -711,6 +737,7 @@ def _cases() -> list[tuple[str, Callable[[], str | None]]]:
         ("the release bump is not a changelog entry", release_bump_is_not_a_changelog_entry),
         ("_utc_today ignores the local day", utc_helper_ignores_local_day),
         ("--upcoming never calls date.today", upcoming_never_stamps_local_date),
+        ("CHANGELOG.md is written with LF on Windows", changelog_is_written_with_lf_only),
     ]
 
 
