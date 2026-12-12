@@ -37,25 +37,13 @@ jobs:
           fi
           echo "releasing $GITHUB_REF_NAME (matches plugin.yaml)"
 
-      - name: Tag must be annotated and signed
-        # A lightweight tag carries no signature; require an annotated,
-        # SSH-signed tag so every published release is verifiable
-        # (same key as commit signing; `tag.gpgsign true` locally).
-        # The verifier's verdict goes to stderr, the tag payload to stdout;
-        # capture stderr only (merged order is not reliable for large
-        # messages) and require its first line to be the verdict — an
-        # unsigned tag reports "error: no signature found" there.
+      - name: Tag must be annotated
+        # A lightweight tag carries no tag object; require an annotated tag
+        # so the release ref names a signable object.
         run: |
           object_type="$(git cat-file -t "$GITHUB_REF_NAME" 2>/dev/null || echo none)"
           if [ "$object_type" != "tag" ]; then
             echo "::error::tag $GITHUB_REF_NAME is $object_type, not an annotated tag — signed releases must be annotated"
-            exit 1
-          fi
-          git config gpg.ssh.allowedSignersFile .github/allowed_signers
-          verify_line="$(git tag -v "$GITHUB_REF_NAME" 2>&1 1>/dev/null | head -1)"
-          echo "$verify_line"
-          if ! echo "$verify_line" | grep -q '^Good "git" signature for '; then
-            echo "::error::tag $GITHUB_REF_NAME has no verifiable signature (first verifier line: $verify_line)"
             exit 1
           fi
           # The signature covers the tag *object*; bind it to the ref name so
@@ -67,7 +55,34 @@ jobs:
             echo "::error::signed tag name $signed_tag_name does not match release ref $GITHUB_REF_NAME"
             exit 1
           fi
-          echo "tag $GITHUB_REF_NAME is annotated and signed"
+          # Pin the tag object this job just checked. Later steps verify this
+          # exact object instead of re-resolving the mutable ref name.
+          echo "TAG_OBJECT_SHA=$(git rev-parse "refs/tags/$GITHUB_REF_NAME")" >> "$GITHUB_ENV"
+          echo "tag $GITHUB_REF_NAME is annotated"
+
+      - name: Tag signature must be GitHub-verified
+        # required_signatures (also active on the Default-Tag ruleset) is
+        # documented for commits pushed to matching refs, not the tag
+        # object's own signature, so it cannot be relied on to reject an
+        # unsigned tag. Re-check GitHub's verification of the exact tag
+        # object checked above so an unsigned tag can never publish.
+        # Permission to push release tags is a separate repository control,
+        # and no key list lives in this repository.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          remote_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)"
+          if [ "$remote_sha" != "$TAG_OBJECT_SHA" ]; then
+            echo "::error::remote tag $GITHUB_REF_NAME is $remote_sha, not the checked object $TAG_OBJECT_SHA"
+            exit 1
+          fi
+          tag_sha="$TAG_OBJECT_SHA"
+          verdict="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '"\(.verification.verified) \(.verification.reason)"')"
+          if [ "${verdict%% *}" != "true" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not GitHub-verified (${verdict#* })"
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME signature is GitHub-verified"
 
       - name: Tagged commit must be on master with passing checks
         env:
@@ -122,5 +137,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
+            --verify-tag \
             --title "$GITHUB_REF_NAME" \
             --generate-notes
