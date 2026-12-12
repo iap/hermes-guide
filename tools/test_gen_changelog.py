@@ -53,6 +53,17 @@ def _git(root: Path, *args: str) -> None:
     )
 
 
+def _file_url(path: Path) -> str:
+    """A file:// URL git accepts on every platform.
+
+    ``Path.as_uri()`` yields ``file:///C:/...`` on Windows, and Git for
+    Windows reads the third slash as a leading path separator
+    (``/C:/...``) and refuses the repository. The two-slash form works
+    on Windows and POSIX.
+    """
+    return "file://" + path.as_posix()
+
+
 def _commit(root: Path, message: str) -> None:
     (root / "f.txt").write_text(message, encoding="utf-8")
     _git(root, "add", "f.txt")
@@ -323,7 +334,7 @@ def _cases() -> list[tuple[str, Callable[[], str | None]]]:
             _git(root, "commit", "-m", "track fixture files")
             _git(root, "-c", "tag.gpgsign=false", "tag", "v1.0.0")
             clone = Path(tmp) / "clone"
-            _git(Path(tmp), "clone", "--depth", "1", root.as_uri(), str(clone))
+            _git(Path(tmp), "clone", "--depth", "1", _file_url(root), str(clone))
             code, out = _run(clone, "--check")
             if code != 2:
                 return f"shallow clone expected 2, got {code}: {out}"
