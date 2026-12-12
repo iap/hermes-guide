@@ -26,6 +26,7 @@ Run: python3 tools/test_plugins_notes.py
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -263,6 +264,24 @@ def main(argv: list[str]) -> int:
             failures.append(
                 f"fallback advised enabling an exclusive plugin: {result!r}"
             )
+
+        # (6c) a differently-cased plugins root still matches on Windows:
+        # $HERMES_HOME and a manifest path routinely disagree on case, and a
+        # raw string compare silently dropped every opt-in note.
+        if os.name == "nt":
+            cased = SimpleNamespace(
+                name="cased-plugin",
+                key=None,
+                kind="standalone",
+                source="user",
+                path=str(plugins / "cased-plugin"),
+            )
+            swapped_root = str(plugins).swapcase()
+            notes = checks._user_dir_notes([cased], swapped_root, set(), set())
+            if not any("cased-plugin" in n for n in notes):
+                failures.append(
+                    f"differently-cased plugins root dropped the opt-in note: {notes}"
+                )
 
         # (7) a name with no manifest is still reported missing.
         _write(config, "plugins:\n  enabled: [ghost]\n  disabled: []\n")

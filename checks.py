@@ -32,7 +32,6 @@ import json
 import os
 import pathlib
 import re
-import shlex
 import stat
 import subprocess
 import sys
@@ -793,10 +792,14 @@ def check_skills():
             installed.add((fm or {}).get("name") or os.path.basename(dirpath.rstrip(os.sep)))
         missing = sorted(guide_names - installed)
         if missing:
-            # Quote each name: a legal frontmatter name may contain spaces,
-            # which would word-split the loop into broken install targets.
-            loop = " ".join(shlex.quote(s) for s in missing)
-            cmd = f'for s in {loop}; do hermes skills install "{constants.SKILLS_INSTALL_SOURCE}/skills/$s"; done'
+            # One complete command per skill, no shell loop and no variable:
+            # `for ...; do ...; done` is bash-only and unusable from cmd.exe or
+            # PowerShell on native Windows. Quote each name because a legal
+            # frontmatter name may contain spaces.
+            cmd = "; ".join(
+                f'hermes skills install "{constants.SKILLS_INSTALL_SOURCE}/skills/{s}"'
+                for s in missing
+            )
             return {
                 "status": "informational",
                 "reason": (
@@ -1913,7 +1916,11 @@ def _user_dir_notes(manifests, plugins_root, enabled, disabled):
         if getattr(manifest, "source", "") != "user":
             continue
         path = getattr(manifest, "path", "") or ""
-        if os.path.dirname(os.path.abspath(path)) != os.path.abspath(plugins_root):
+        # normcase: on Windows $HERMES_HOME is commonly spelled with different
+        # casing than the manifest path (C:\Users\... vs c:\users\...), and a
+        # raw string compare would silently drop every opt-in note.
+        if (os.path.normcase(os.path.dirname(os.path.abspath(path)))
+                != os.path.normcase(os.path.abspath(plugins_root))):
             continue
         kind = getattr(manifest, "kind", "") or ""
         if kind in {"exclusive", "model-provider"}:
@@ -2122,7 +2129,7 @@ _MEM_ENV_LEAD = re.compile(
     r"(?=\s*:|\s+(?:builds?|runs?|uses?|lives?|is|are|has|requires?|needs?|"
     r"deploys?|targets?|fails?|passes?|breaks?)\b)"
     r"|user\s+(?:auth(?:entication)?|session|accounts?|database|api|cli|config)\b"
-    r"|(?:/Users/|/home/|~/|[A-Za-z]:\\|https?://)"
+    r"|(?:/Users/|/home/|~/|https?://|[A-Za-z]:[\\/]|\\\\[^\s\\/]+[\\/])"
     r")",
     re.IGNORECASE,
 )

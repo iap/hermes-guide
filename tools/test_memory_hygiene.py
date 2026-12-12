@@ -158,6 +158,24 @@ def case_env_in_user(td: Path) -> None:
     assert any("2 entries read" in d and "MEMORY.md" in d for d in detail), r
 
 
+def case_env_windows_paths(td: Path) -> None:
+    """Drive paths with a forward slash and UNC shares are environment context.
+
+    `[A-Za-z]:\\` only matched `C:\\...`; `C:/...` and `\\\\server\\share` lines
+    slipped through into the profile store.
+    """
+    home, checks = _make_env(td, "memory: {}\n")
+    _store(home, "MEMORY.md", ["[2026-11-27] Dated environment note."])
+    _store(home, "USER.md", [
+        "C:/work/hermes-guide is the checkout.",
+        r"\\fileserver\share\hermes-guide is the checkout.",
+        "User prefers concise responses.",
+    ])
+    r = _run(checks)
+    detail = r["detail"] or []
+    assert any("2 entries read" in d and "MEMORY.md" in d for d in detail), r
+
+
 def case_project_hyphen_not_flagged(td: Path) -> None:
     """A hyphenated 'project-based' phrase is not an environment lead."""
     home, checks = _make_env(td, "memory: {}\n")
@@ -208,6 +226,7 @@ def main() -> int:
         case_user_prefix_not_profile,
         case_mis_target,
         case_env_in_user,
+        case_env_windows_paths,
         case_project_hyphen_not_flagged,
         case_project_manager_not_flagged,
         case_user_auth_env_flagged,
