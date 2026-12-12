@@ -1,14 +1,16 @@
-# Bootstrap the labels no other workflow creates: the assist:* handoff
-# axis and the manual environment labels.
+# Bootstrap every label the workflows apply but nobody else creates: the
+# assist:* handoff axis, the manual environment labels, and the OS /
+# priority / area vocabulary that label-pr-metadata.yml (from PR bodies)
+# and labeler.yml (from changed files) apply.
 #
 # Run from Actions -> "labels-bootstrap" -> Run workflow. It is a
 # create-or-update ensure: missing labels are created, existing ones are
 # recolored/re-described to the palette below. Safe to run repeatedly.
 #
-# These labels are owned here because no workflow creates them: the
-# environment axis is derived from PR bodies by label-pr-metadata.yml and
-# the area axis lives in .github/labeler.yml, so neither palette is
-# duplicated here.
+# The palette is owned here because a PR-triggered workflow gets a
+# read-only token on fork PRs and should not hold issues:write just to
+# create a label. The labelling workflows only apply labels that already
+# exist, so re-run this dispatch after adding a value to either vocabulary.
 
 name: labels-bootstrap
 
@@ -40,6 +42,20 @@ jobs:
             echo "ensured: $name"
           }
           ensure "plugin" "5319E7" "Plugin runtime: checks.py, __init__.py, constants.py, plugin.yaml"
+          ensure "macos" "3d7dce" "Verified on macOS"
+          ensure "macos-legacy" "3d7dce" "Legacy Intel macOS findings (macos-15-intel leg)"
+          ensure "linux" "3d7dce" "Verified on native Linux"
+          ensure "windows" "0E8A16" "Windows-environment findings routed to the Windows owner"
+          ensure "wsl" "3d7dce" "Verified on WSL"
+          ensure "P1" "B60205" "Blocks a release or breaks a user install"
+          ensure "P2" "D93F0B" "Real defect, not release-blocking"
+          ensure "P3" "FBCA04" "Polish or non-urgent improvement"
+          ensure "skills" "0e8a16" "Guide skill content"
+          ensure "testing" "ededed" "Test suites, fixtures, and regression coverage"
+          ensure "ci" "1d76db" "Workflows and CI gates"
+          ensure "drift" "d93f0b" "Upstream drift reports from CI"
+          ensure "tooling" "fbca04" "tools/ scripts and helper code"
+          ensure "documentation" "0075ca" "Improvements or additions to documentation"
           ensure "assist:windows-confirm" "93C5FD" "Request Windows-agent confirmation on another Windows device"
           ensure "assist:linux-confirm"   "FDBA74" "Request Linux-agent confirmation on another Linux device"
           ensure "assist:macos-confirm"   "C4B5FD" "Request macOS-agent confirmation on another macOS device"

@@ -1,5 +1,10 @@
 name: label-prs
 
+# pull_request_target: the workflow definition and .github/labeler.yml are read
+# from the base branch, so a PR cannot change the code that labels it, and the
+# run happens even for conflicted PRs. Safe because nothing from the PR is
+# checked out or executed - labeler only reads PR files through the API. The
+# repository's Actions policy allows this event for this workflow only.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
