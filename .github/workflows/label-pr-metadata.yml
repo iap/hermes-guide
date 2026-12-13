@@ -1,6 +1,6 @@
 name: label-pr-metadata
 
-# OS and priority come from the PR description, which `actions/labeler` v5
+# OS and priority come from the PR description, which `actions/labeler`
 # cannot read: its match surface is changed-files, base-branch and head-branch
 # only, with no title or body matcher. So this is a separate reader for the
 # `## Environment` block the template asks for.
@@ -8,6 +8,12 @@ name: label-pr-metadata
 # The area labels (skills/ci/tooling/documentation/drift) stay in
 # .github/labeler.yml, where changed-files IS the right matcher. The two jobs
 # are complementary, not duplicates.
+#
+# pull_request_target: the workflow definition is read from the base branch,
+# so a PR cannot change or suppress this automation, and the run happens even
+# for conflicted PRs. Safe because nothing from the PR is checked out or
+# executed - the description is read through the API and parsed as data. The
+# repository's Actions policy allows this event for this workflow only.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited, unlabeled]
@@ -25,8 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # No code checkout. The parser runs from the BASE branch (pull_request_target),
-      # so an untrusted PR cannot influence which labels get applied to it. The
+      # No code checkout. The parser runs from the BASE commit, so an
+      # untrusted PR cannot influence which labels get applied to it. The
       # description is read through the API and passed as a file, never executed.
       - name: Resolve the PR description
         id: prbody
@@ -55,10 +61,9 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           # The parser is fetched from the BASE commit, never from
-          # github.event.pull_request.head.sha. A head SHA on a fork is chosen by
-          # the PR author, so fetching and executing it here would run their code
-          # under this job's pull-requests:write token. Base is the only SHA whose
-          # content this workflow is entitled to trust.
+          # github.event.pull_request.head.sha: the head SHA is chosen by the
+          # PR author, so fetching and executing it would run their code under
+          # this job's label-write token.
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
@@ -78,31 +83,6 @@ jobs:
                      --body-file "$BODY_FILE" --json)
           echo "labels=$labels" >> "$GITHUB_OUTPUT"
           echo "  derived: $labels"
-
-      - name: Create any missing labels
-        if: steps.derive.outputs.labels != '[]'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          LABELS: ${{ steps.derive.outputs.labels }}
-        run: |
-          set -euo pipefail
-          # labeler.yml references labels that must exist or the action errors, and
-          # a new OS/priority label would otherwise have to be created by hand
-          # before the first matching PR. Create on demand, idempotently.
-          # Space-stripped for the same reason as the apply step: a bare tr ','
-          # split yields " P2" and gh then looks for a label with that leading space.
-          for label in $(python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))' <<< "$LABELS"); do
-            [ -n "$label" ] || continue
-            if ! gh label list --repo "$REPO" --limit 200 --json name \
-                 --jq ".[] | select(.name == \"$label\") | .name" | grep -q .; then
-              gh label create "$label" --repo "$REPO" \
-                --description "Derived from the PR description by label-pr-metadata" \
-                --color "ededed" >/dev/null
-              echo "  created label: $label"
-            fi
-          done
-
       - name: Apply labels
         if: steps.derive.outputs.labels != '[]'
         env:
