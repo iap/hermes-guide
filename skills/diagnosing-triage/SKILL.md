@@ -1,7 +1,7 @@
 ---
 name: diagnosing-triage
 description: "Route 'something is wrong / slow / crashed / stopped working / not responding / won't launch / not firing' to the right diagnosing-* playbook — triage layer mapping symptoms to skills."
-version: 1.1.11
+version: 1.1.12
 metadata:
   hermes:
     tags: [hermes, triage, routing, diagnostics]
@@ -108,8 +108,9 @@ Hermes Agent v0.22.2+1915.gdd519c7.dirty (upstream `dd519c74`), checked
 | The check itself crashed — a defect in hermes-guide, not in your config | `CHECK_CRASHED` | none | re-run `hermes guide <scope>`; if it repeats, file the exception type and `hermes --version` at https://github.com/iap/hermes-guide/issues | `hermes guide <scope>` |
 | A finding id with no row above (dashboard, gateway, storage, update-tail) | the id in the envelope | name the measured surface; never call it healthy | use the envelope's `fix` field and the scope of the check that emitted it (text output carries no id or fix: route by the scope label); the catalog at https://github.com/iap/hermes-guide/blob/master/docs/findings.md is an optional reference | `hermes guide <scope>` |
 
-Ownership: symptom-order routing lives in this skill; surface-order rows and
-pairwise precedence live in the configuration map's Disambiguation list.
+Ownership: symptom-order routing stays in this skill; surface-to-skill rows
+live in the configuration map's Routing section, and pairwise precedence lives
+in its Disambiguation list.
 
 ## 1. Triage flowchart
 

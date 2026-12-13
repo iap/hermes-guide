@@ -247,13 +247,16 @@ metadata:
   external projects use their own CI: `python tools/check_gates.py` (hermetic
   tier), `python tools/render_docs.py --write` (regenerate inventory blocks),
   `python tools/test_skill_counts.py` (README table + issue-template parity),
-  and `python tools/check_cli_surface.py` (every backticked `hermes <cmd>
-  <sub>` in a SKILL.md must exist on the installed CLI).
-  `render_docs._word_num()` spells numbers up to twenty-eight; a twenty-ninth
+  `python tools/check_skill_version_bump.py origin/master` (every changed
+  SKILL.md bumps up), and `python tools/check_cli_surface.py` (validates cited
+  `hermes <cmd> <sub>` commands against the installed CLI at top-level and one
+  subcommand depth; plugin commands come from a static mirror).
+  `render_docs._word_num()` spells numbers up to thirty-two; a thirty-third
   skill needs `_WORDS` extended in the same commit.
-- **Stage the skill directory.** The gates read the working tree, so
-  `git add skills/<name>/` before committing; an untracked directory fails the
-  count and routing gates.
+- **Stage the skill directory.** `test_skill_counts` reads the git index
+  (`git ls-files`) for tracked-path coverage, so stage a new skill directory
+  before running the gates. The working-tree scans already see an unstaged
+  file, so staging cannot fix a missing routing or table entry.
 
 ### Content rules
 

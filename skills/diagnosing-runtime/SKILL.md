@@ -1,7 +1,7 @@
 ---
 name: diagnosing-runtime
 description: "Diagnose Hermes runtime failures — CLI commands that produce no output, exit 0 with no diagnostic text, hang, or return empty (e.g. hermes guide prints nothing, hermes --version is blank). Covers stuck source updates, broken node dependencies, and recovery routes when the runtime itself is the problem."
-version: 1.0.9
+version: 1.0.10
 metadata:
   hermes:
     tags: [hermes, runtime, cli, node, update, recovery, troubleshooting]
@@ -178,14 +178,14 @@ When a deep dive spawns subagents (`delegate_task`), keep the swarm cheap enough
 
 ## Dashboard scope (Web UI build + PM node)
 
-`hermes guide dashboard` checks the Web UI build and the PM-managed Node it uses. Map each id to a first move:
+`hermes guide dashboard` checks the Web UI build and the PM-managed Node it uses. Every repair below changes state - confirm with the user before writing `pm/lock.json`, clearing recovery markers, installing packages, or rebuilding the UI. Map each id to a first move:
 
-- `DASHBOARD_NODE_OUTDATED` — the PM Node differs from the lockfile pin. Ask the user to confirm before `hermes pm install node` (an explicit install bypasses the lazy-install policy), then re-run the scope.
-- `DASHBOARD_NODE_OS_FLOOR_MISMATCH` — the pinned Node needs a newer macOS than this host, so the staged binary fails dyld verification and the Web UI cannot build. Pin a host-compatible 24.x build in `pm/lock.json` with official SHASUMS256 digests, clear the `source-completion-*` backoff markers, then `hermes pm install --without cua-driver` and `hermes pm doctor` (full steps in `diagnosing-update`). Do not use `hermes pm lock --bump` on this host class (it can hang) or `hermes pm install node`. Workaround: `hermes dashboard --skip-build`, or upgrade macOS.
-- `DASHBOARD_NODE_ENGINES_MISMATCH` — Node/npm does not satisfy package.json engines, so the strict install fails during the Web UI build. `hermes pm lock --bump node <version>` then `hermes pm install node`, then re-run the scope.
-- `DASHBOARD_WEBUI_STALE_BUILD` — the built dist is stale relative to the sources. Run `hermes dashboard` to rebuild, or `hermes dashboard --skip-build` to serve the existing dist.
-- `DASHBOARD_LAZY_INSTALL_DISABLED` — lazy installs are off while Node is missing or outdated. Run `hermes pm install` explicitly, then re-run the scope.
-- `DASHBOARD_CHECKOUT_UNRESOLVED` — no unambiguous hermes-agent checkout under `$HERMES_HOME`, so the check reports unknown rather than guessing at a different install. Fix the install layout (see `diagnosing-path`).
+- `DASHBOARD_NODE_OUTDATED` - read the reason first. A version mismatch ("PM node X differs from lock Y") means: confirm with the user, then `hermes pm install node` (an explicit install bypasses the lazy-install policy), then re-run the scope. "Toolchain indeterminate" means the check could not read a lock pin or PM facts - find the missing evidence (`pm/lock.json`, `facts.json`) before installing anything.
+- `DASHBOARD_NODE_OS_FLOOR_MISMATCH` - the pinned Node needs a newer macOS than this host, so the staged binary fails dyld verification and the Web UI cannot build. Pin the newest Node that both satisfies the checkout's `package.json` engines and runs on this macOS (official SHASUMS256 digests in `pm/lock.json`), clear the `source-completion-*` backoff markers only when the update tail has hit its attempt cap (see `diagnosing-update`), then `hermes pm install --without cua-driver` and `hermes pm doctor`. Do not use `hermes pm lock --bump` on this host class (it can hang) or `hermes pm install node`. If no build satisfies both, upgrade macOS, or use `hermes dashboard --skip-build` when a complete dist exists.
+- `DASHBOARD_NODE_ENGINES_MISMATCH` - the reason names `node` or `npm`. Bump and install that tool: `hermes pm lock --bump <label> <version>` then `hermes pm install <label>`, then re-run the scope. An unevaluable range is reported as unknown, not broken.
+- `DASHBOARD_WEBUI_STALE_BUILD` - the dist is missing, incomplete (no `index.html`), built with a different Node, or has a bad receipt. Run `hermes dashboard` to rebuild. `hermes dashboard --skip-build` only helps when a complete dist already exists.
+- `DASHBOARD_LAZY_INSTALL_DISABLED` - broken: Node is missing or outdated; run `hermes pm install` explicitly, then re-run the scope. Informational (toolchain and UI OK): it only reports that lazy installs are off; no install is needed.
+- `DASHBOARD_CHECKOUT_UNRESOLVED` - no unambiguous hermes-agent checkout under `$HERMES_HOME`, so the check reports unknown rather than guessing at a different install. Fix the install layout (see `diagnosing-path`).
 
 ## When to use this vs other skills
 

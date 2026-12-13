@@ -202,7 +202,9 @@ python -c "import yaml; yaml.safe_load(open('plugin.yaml'))"
 # Read-only contract: inspect the source for config/file/state writes
 # (an AST guard in CI is the usual enforcement)
 
-# Install and doctor against the local Hermes
+# Discovery + registration check in a temporary home (does not install;
+# doctor imports the plugin and runs its registration code, so only point
+# it at source you have reviewed)
 hermes plugins doctor . --ci
 ```
 
