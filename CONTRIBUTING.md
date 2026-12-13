@@ -208,7 +208,7 @@ stating itself.
 ## Adding or changing a skill
 
 A skill is one directory, `skills/<name>/SKILL.md`, with YAML frontmatter
-carrying exactly three keys:
+carrying four top-level keys (`name`, `description`, `version`, `metadata`):
 
 ```yaml
 ---
@@ -241,6 +241,19 @@ metadata:
 - **Verification.** Every `diagnosing-*` skill carries a concrete
   `## Verification` (or `## Apply and verify`) section. Use the scaffold in
   [docs/agent/verification-template.md](docs/agent/verification-template.md).
+- **Version bump levels.** Typo or formatting → patch; new content or step →
+  minor; structural rewrite → major.
+- **Repo-only checks.** These run only for contributions to hermes-guide;
+  external projects use their own CI: `python tools/check_gates.py` (hermetic
+  tier), `python tools/render_docs.py --write` (regenerate inventory blocks),
+  `python tools/test_skill_counts.py` (README table + issue-template parity),
+  and `python tools/check_cli_surface.py` (every backticked `hermes <cmd>
+  <sub>` in a SKILL.md must exist on the installed CLI).
+  `render_docs._word_num()` spells numbers up to twenty-eight; a twenty-ninth
+  skill needs `_WORDS` extended in the same commit.
+- **Stage the skill directory.** The gates read the working tree, so
+  `git add skills/<name>/` before committing; an untracked directory fails the
+  count and routing gates.
 
 ### Content rules
 

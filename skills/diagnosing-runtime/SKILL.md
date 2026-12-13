@@ -1,7 +1,7 @@
 ---
 name: diagnosing-runtime
 description: "Diagnose Hermes runtime failures — CLI commands that produce no output, exit 0 with no diagnostic text, hang, or return empty (e.g. hermes guide prints nothing, hermes --version is blank). Covers stuck source updates, broken node dependencies, and recovery routes when the runtime itself is the problem."
-version: 1.0.8
+version: 1.0.9
 metadata:
   hermes:
     tags: [hermes, runtime, cli, node, update, recovery, troubleshooting]
@@ -175,6 +175,17 @@ When a deep dive spawns subagents (`delegate_task`), keep the swarm cheap enough
 - **Timeout budget:** a 990s timeout was observed on the installed Hermes (2026-11-06), but the pinned Hermes has no child-timeout default — an optional configured timeout is an inactivity cap. Diagnose a timed-out delegate by checking child progress (last API call / tool) and the configured timeout, not a presumed default. Prefer explicit, short budgets per task and re-run with narrower `goal`/`context` instead of raising the deadline.
 - **Context budget:** keep per-turn input tokens small. Large inputs lengthen child work and provider cost, and align (by correlation only) with keepalive pressure (see `diagnosing-gateway` §3b); never attribute a disconnect to context size without independent stall evidence. Pass file paths, not file contents, in `context`; let the child read what it needs.
 - **Swarm shape:** split by surface (project core, probe/tests, PR diff, skill mapping), each child self-contained — the child knows nothing of the parent conversation. After all children return, the parent synthesizes; children return findings only and never mutate.
+
+## Dashboard scope (Web UI build + PM node)
+
+`hermes guide dashboard` checks the Web UI build and the PM-managed Node it uses. Map each id to a first move:
+
+- `DASHBOARD_NODE_OUTDATED` — the PM Node differs from the lockfile pin. Ask the user to confirm before `hermes pm install node` (an explicit install bypasses the lazy-install policy), then re-run the scope.
+- `DASHBOARD_NODE_OS_FLOOR_MISMATCH` — the pinned Node needs a newer macOS than this host, so the staged binary fails dyld verification and the Web UI cannot build. Pin a host-compatible 24.x build in `pm/lock.json` with official SHASUMS256 digests, clear the `source-completion-*` backoff markers, then `hermes pm install --without cua-driver` and `hermes pm doctor` (full steps in `diagnosing-update`). Do not use `hermes pm lock --bump` on this host class (it can hang) or `hermes pm install node`. Workaround: `hermes dashboard --skip-build`, or upgrade macOS.
+- `DASHBOARD_NODE_ENGINES_MISMATCH` — Node/npm does not satisfy package.json engines, so the strict install fails during the Web UI build. `hermes pm lock --bump node <version>` then `hermes pm install node`, then re-run the scope.
+- `DASHBOARD_WEBUI_STALE_BUILD` — the built dist is stale relative to the sources. Run `hermes dashboard` to rebuild, or `hermes dashboard --skip-build` to serve the existing dist.
+- `DASHBOARD_LAZY_INSTALL_DISABLED` — lazy installs are off while Node is missing or outdated. Run `hermes pm install` explicitly, then re-run the scope.
+- `DASHBOARD_CHECKOUT_UNRESOLVED` — no unambiguous hermes-agent checkout under `$HERMES_HOME`, so the check reports unknown rather than guessing at a different install. Fix the install layout (see `diagnosing-path`).
 
 ## When to use this vs other skills
 
