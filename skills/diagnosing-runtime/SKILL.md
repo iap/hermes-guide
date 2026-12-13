@@ -1,7 +1,7 @@
 ---
 name: diagnosing-runtime
 description: "Diagnose Hermes runtime failures — CLI commands that produce no output, exit 0 with no diagnostic text, hang, or return empty (e.g. hermes guide prints nothing, hermes --version is blank). Covers stuck source updates, broken node dependencies, and recovery routes when the runtime itself is the problem."
-version: 1.0.10
+version: 1.0.11
 metadata:
   hermes:
     tags: [hermes, runtime, cli, node, update, recovery, troubleshooting]
@@ -178,7 +178,7 @@ When a deep dive spawns subagents (`delegate_task`), keep the swarm cheap enough
 
 ## Dashboard scope (Web UI build + PM node)
 
-`hermes guide dashboard` checks the Web UI build and the PM-managed Node it uses. Every repair below changes state - confirm with the user before writing `pm/lock.json`, clearing recovery markers, installing packages, or rebuilding the UI. Map each id to a first move:
+`hermes guide dashboard` checks the Web UI build and the PM-managed Node it uses. Every repair below changes state - present it as an option, name what it changes, and wait for explicit same-turn confirmation before running it; read-only checks need none. Before changing a pin or installing packages, confirm the checkout the finding describes is the install the active launcher uses (`hermes --version` prints the install directory; `hermes pm` acts on the active install, not on your current directory). If they differ or either cannot be verified, stop and explain. Map each id to a first move:
 
 - `DASHBOARD_NODE_OUTDATED` - read the reason first. A version mismatch ("PM node X differs from lock Y") means: confirm with the user, then `hermes pm install node` (an explicit install bypasses the lazy-install policy), then re-run the scope. "Toolchain indeterminate" means the check could not read a lock pin or PM facts - find the missing evidence (`pm/lock.json`, `facts.json`) before installing anything.
 - `DASHBOARD_NODE_OS_FLOOR_MISMATCH` - the pinned Node needs a newer macOS than this host, so the staged binary fails dyld verification and the Web UI cannot build. Pin the newest Node that both satisfies the checkout's `package.json` engines and runs on this macOS (official SHASUMS256 digests in `pm/lock.json`), clear the `source-completion-*` backoff markers only when the update tail has hit its attempt cap (see `diagnosing-update`), then `hermes pm install --without cua-driver` and `hermes pm doctor`. Do not use `hermes pm lock --bump` on this host class (it can hang) or `hermes pm install node`. If no build satisfies both, upgrade macOS, or use `hermes dashboard --skip-build` when a complete dist exists.
