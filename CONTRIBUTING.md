@@ -253,10 +253,15 @@ metadata:
   subcommand depth; plugin commands come from a static mirror).
   `render_docs._word_num()` spells numbers up to thirty-two; a thirty-third
   skill needs `_WORDS` extended in the same commit.
-- **Stage the skill directory.** `test_skill_counts` reads the git index
-  (`git ls-files`) for tracked-path coverage, so stage a new skill directory
-  before running the gates. The working-tree scans already see an unstaged
-  file, so staging cannot fix a missing routing or table entry.
+- **Stage the skill directory only for index-reading gates.** `test_skill_counts`
+  discovers skills in the working tree (`REPO.glob("skills/*/SKILL.md")`), so its
+  README-table, issue-template and routing comparisons see an unstaged skill too —
+  staging a skill directory does not change that result. `test_skill_counts`,
+  `check_doc_style.py` and `check_eol_contract.py` read the git index
+  (`git ls-files` / `git ls-files --eol`), reducing tracked paths to top-level
+  entries for layout coverage; `gen_changelog.py` reads git tags. None of them
+  require a staged skill to pass, and staging cannot fix a missing routing or
+  table entry — add those entries (or remove the untracked directory) instead.
 
 ### Content rules
 

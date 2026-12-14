@@ -107,8 +107,14 @@ sub-categories — so audit the list by hand before each release (CONTRIBUTING.m
 - File/symbol citations (a repository path followed by `::` and a symbol, or by
   a line number) must resolve against the revision in
   `.github/upstream-drift.baseline`
-  (`check_citation_integrity.py --src <checkout>`). To re-pin after an upstream
-  release, run `check_upstream_drift.py` and follow its instruction: edit
+  (`check_citation_integrity.py --src <checkout>`). The cited symbols live in the
+  Hermes tree, so fetch the pinned baseline commit into that checkout before
+  running the check — `git -C "<checkout>" fetch --depth 1 origin "$pin"`, where
+  `$pin` is the revision read from `.github/upstream-drift.baseline`
+  (utf-8-sig decoded, stripped) — then run `check_citation_integrity.py --src <checkout>`
+  with the script's default revision (the baseline file). This fetch-before-check
+  ordering matches reusable-ci.yml. To re-pin after an upstream release, run
+  `check_upstream_drift.py` and follow its instruction: edit
   `.github/upstream-drift.baseline` to the reported upstream head, then re-run
   the citation check and the hermetic gates.
 - Every skill must still be *installable* under the upstream scanner at the

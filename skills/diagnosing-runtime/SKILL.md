@@ -1,7 +1,7 @@
 ---
 name: diagnosing-runtime
 description: "Diagnose Hermes runtime failures — CLI commands that produce no output, exit 0 with no diagnostic text, hang, or return empty (e.g. hermes guide prints nothing, hermes --version is blank). Covers stuck source updates, broken node dependencies, and recovery routes when the runtime itself is the problem."
-version: 1.0.12
+version: 1.1.0
 metadata:
   hermes:
     tags: [hermes, runtime, cli, node, update, recovery, troubleshooting]
@@ -31,7 +31,14 @@ never hardcode `~/.hermes`.
 ## Step 1 — Confirm the scope, per probe
 
 Run these in order; route on the FIRST one that misbehaves, not on the first
-that works:
+that works.
+
+Before running any `hermes` command on a profile you have not backed up, get
+explicit same-turn consent: any `hermes` invocation can run startup maintenance
+(for example config migrations) before it prints, and `hermes --version` names
+the install directory once it runs. If consent is refused or the profile cannot
+be verified, stop and explain — do not run the probes. Read-only checks need
+none.
 
 ```bash
 hermes --version
@@ -180,12 +187,12 @@ When a deep dive spawns subagents (`delegate_task`), keep the swarm cheap enough
 
 `hermes guide dashboard` checks the Web UI build and the PM-managed Node it uses. Every repair below changes state - present it as an option, name what it changes, and wait for explicit same-turn confirmation before running it; read-only checks need none. Before changing a pin or installing packages, confirm the checkout the finding describes is the install the active launcher uses. `hermes pm` acts on the active install, not on your current directory, and any `hermes` invocation can run startup maintenance (for example config migrations) before it prints, so get consent before running one on a profile you have not backed up; `hermes --version` names the install directory once it runs. If they differ or either cannot be verified, stop and explain. Map each id to a first move:
 
-- `DASHBOARD_NODE_OUTDATED` - read the reason first. A version mismatch ("PM node X differs from lock Y") means: confirm with the user, then `hermes pm install node` (an explicit install bypasses the lazy-install policy), then re-run the scope. "Toolchain indeterminate" means the check could not read a lock pin or PM facts - find the missing evidence (`pm/lock.json`, `facts.json`) before installing anything.
+- `DASHBOARD_NODE_OUTDATED` - read the reason first. A version mismatch ("PM node X differs from lock Y") means: check the lock pin against the host's macOS floor before installing — run `hermes pm install node` only when the host meets the floor (an explicit install bypasses the lazy-install policy), then re-run the scope; otherwise follow the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` repair. "Toolchain indeterminate" means the check could not read a lock pin or PM facts - find the missing evidence (`pm/lock.json`, `facts.json`) before installing anything.
 - `DASHBOARD_NODE_OS_FLOOR_MISMATCH` - the pinned Node needs a newer macOS than this host, so the staged binary fails dyld verification and the Web UI cannot build. Pin the newest Node that both satisfies the checkout's `package.json` engines and runs on this macOS (official SHASUMS256 digests in `pm/lock.json`), clear the `source-completion-*` backoff markers only when the update tail has hit its attempt cap (see `diagnosing-update`), then `hermes pm install --without cua-driver` and `hermes pm doctor`. Do not use `hermes pm lock --bump` on this host class (it can hang) or `hermes pm install node`. If no build satisfies both, upgrade macOS, or use `hermes dashboard --skip-build` when a complete dist exists.
-- `DASHBOARD_NODE_ENGINES_MISMATCH` - the reason names `node` or `npm`. Bump and install that tool: `hermes pm lock --bump <label> <version>` then `hermes pm install <label>`, then re-run the scope. An unevaluable range is reported as unknown, not broken.
+- `DASHBOARD_NODE_ENGINES_MISMATCH` - the reason names `node` or `npm`. Before recommending a lock bump, check host compatibility: the pinned Node must run on this macOS (see the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` floor). When a host-compatible version satisfies `engines.node`, bump and install that tool: `hermes pm lock --bump <label> <version>` then `hermes pm install <label>`, then re-run the scope. When no host-compatible version satisfies `engines.node`, follow the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` repair instead — pin the newest Node that both satisfies `package.json` engines and runs on this host, using the official SHASUMS256 digests in `pm/lock.json`; if no build satisfies both, upgrade macOS or use `hermes dashboard --skip-build` when a complete dist exists. An unevaluable range is reported as unknown, not broken.
 - `DASHBOARD_WEBUI_STALE_BUILD` - the dist is missing, incomplete (no `index.html`), built with a different Node, or has a bad receipt. Run `hermes dashboard` to rebuild. `hermes dashboard --skip-build` only helps when a complete dist already exists.
 - `DASHBOARD_LAZY_INSTALL_DISABLED` - broken: Node is missing or outdated; run `hermes pm install` explicitly, then re-run the scope. Informational (toolchain and UI OK): it only reports that lazy installs are off; no install is needed.
-- `DASHBOARD_CHECKOUT_UNRESOLVED` - no unambiguous hermes-agent checkout under `$HERMES_HOME`, so the check reports unknown rather than guessing at a different install. Fix the install layout (see `diagnosing-path`).
+- `DASHBOARD_CHECKOUT_UNRESOLVED` - no unambiguous hermes-agent checkout under `$HERMES_HOME`, so the check reports unknown rather than guessing at a different install. Identify the active install first: `hermes --version` names the install directory once it runs, and `hermes config path` prints the config file whose directory is the Hermes home; confirm the checkout the finding describes is the install the active launcher uses (`diagnosing-path` covers the install layout and resolution order). With explicit user confirmation, place the Hermes source checkout at `hermes-agent` inside the Hermes home (for example `git clone https://github.com/NousResearch/hermes-agent <home>/hermes-agent`), then re-run `hermes guide dashboard`. If the install identity cannot be verified — the home, the checkout, and its paired facts (`pm/lock.json`, `facts.json`) do not agree — stop and explain rather than guess; do not invent file edits or checkout moves.
 
 ## When to use this vs other skills
 
