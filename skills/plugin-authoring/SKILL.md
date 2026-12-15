@@ -101,7 +101,7 @@ hermes plugins list
 hermes skills list
 ```
 
-**Pass:** the plugin appears in `hermes plugins list` as enabled. A bundled skill loads as `plugin:skill` via `skill_view` (the CLI `hermes skills list` reads the filesystem catalog and does not list plugin-registered skills); a skill installed from the tap appears in `hermes skills list` from the intended source. If the plugin registers a command or tool, one of them must respond; if it registers only a hook, trigger that event in a test profile (or an automated test) and assert the callback's intended effect - a silent hook prints nothing, so the assertion, not the two list commands, is the check.
+**Pass:** the plugin appears in `hermes plugins list` as enabled. A bundled skill loads as `plugin:skill` via `skill_view` (the CLI `hermes skills list` reads the filesystem catalog and does not list plugin-registered skills); a tap-installed skill appears in `hermes skills list`, but its Source column names the install type, not the tap repository - verify the origin by the entry's `identifier` in the active profile's `skills/.hub/lock.json`. If the plugin registers a command or tool, one of them must respond; if it registers only a hook, trigger that event in a test profile (or an automated test) and assert the callback's intended effect - a silent hook prints nothing, so the assertion, not the two list commands, is the check.
 
 **Fail:** plugin missing — check `plugin.yaml` manifest and `register(ctx)` signature; skill missing — check `SKILL.md` frontmatter and directory name.
 

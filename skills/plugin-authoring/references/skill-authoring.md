@@ -81,11 +81,13 @@ hermes skills list
 # Should show your skill from the intended source
 ```
 
-Pass: plugin appears in `hermes plugins list` as enabled; invoking a
-plugin command confirms it loaded; a tap-installed skill appears in
-`hermes skills list` (its Source column names the install type, not the tap
-repository - verify the origin by the entry's `identifier` in the active
-profile's `skills/.hub/lock.json`), while a plugin-bundled skill loads as
+Pass: plugin appears in `hermes plugins list` as enabled. If it registers a
+command or tool, invoking one confirms it loaded; if it registers only a hook,
+trigger the event in a test profile (or an automated test) and assert the
+callback's effect. A tap-installed skill appears in `hermes skills list` -
+verify its origin by the `identifier` in the active profile's
+`skills/.hub/lock.json`, and confirm `skill_view` loads that copy (a project
+skill can shadow a same-named tap skill). A plugin-bundled skill loads as
 `plugin:skill` via `skill_view` (the CLI list reads the filesystem catalog).
 
 Fail: plugin not listed — check `plugin.yaml` syntax and that the directory is
