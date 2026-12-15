@@ -50,7 +50,7 @@ Key points:
 Detailed reference: `references/skill-authoring.md`
 
 A skill is a directory with a single `SKILL.md`. See the reference for
-frontmatter, naming, content rules, provenance, versioning, and routing.
+frontmatter, naming, content rules, provenance, and versioning.
 
 Key points:
 - Frontmatter: `name` (must match dir), `description`, `version` (quoted),

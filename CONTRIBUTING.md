@@ -253,7 +253,7 @@ metadata:
   subcommand depth; plugin commands come from a static mirror).
   `render_docs._word_num()` spells numbers up to thirty-two; a thirty-third
   skill needs `_WORDS` extended in the same commit.
-- **Stage the skill directory only for index-reading gates.** `test_skill_counts`
+- **Know which gates read the index.** `test_skill_counts`
   discovers skills in the working tree (`REPO.glob("skills/*/SKILL.md")`), so its
   README-table, issue-template and routing comparisons see an unstaged skill too —
   staging a skill directory does not change that result. `test_skill_counts`,

@@ -53,8 +53,8 @@ The final non-empty line must be dated and upstream-anchored:
 
 - Refresh the date when you re-check facts against upstream.
 - Leave it alone when you only reworded prose.
-- The provenance rule in a gated pack expects: final non-empty line, a
-  date in `YYYY-MM-DD`, the word "upstream", and a revision reference
+- The provenance rule a gated repository enforces expects: final non-empty
+  line, a date in `YYYY-MM-DD`, the word "upstream", and a revision reference
   (backticked hex SHA ≥7 chars, or the words `commit`/`baseline`/`main`).
 
 ### Version bumps
@@ -82,8 +82,10 @@ hermes skills list
 ```
 
 Pass: plugin appears in `hermes plugins list` as enabled; invoking a
-plugin command confirms it loaded; skill appears in
-`hermes skills list` from the intended source.
+plugin command confirms it loaded; a skill installed from the tap appears in
+`hermes skills list` from the intended source, while a plugin-bundled skill
+loads as `plugin:skill` via `skill_view` (the CLI list reads the filesystem
+catalog).
 
 Fail: plugin not listed — check `plugin.yaml` syntax and that the directory is
 on the skills/plugins path; skill not found — check the directory name matches
