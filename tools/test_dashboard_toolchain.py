@@ -405,6 +405,103 @@ def test_check_dashboard_os_floor_mismatch_on_legacy_macos():
     assert result["id"] == "DASHBOARD_NODE_OS_FLOOR_MISMATCH", result
 
 
+def test_engines_accepts_semver_branches():
+    """Every || branch counts: the old first-major compare flagged ^22."""
+    cases = [
+        ("^24 || ^22", "22.13.1", True),
+        ("^24 || ^22", "24.0.0", True),
+        ("^24 || ^22", "20.1.0", False),
+        (">=26.12.1", "24.13.1", False),
+        (">=26.12.1", "26.12.1", True),
+        (">=10", "9.6.0", False),
+        (">=10", "10.0.0", True),
+        ("^24.13.1", "24.12.0", False),
+        ("~24.13.0", "24.13.5", True),
+        ("~24.13.0", "24.14.0", False),
+        (">=18 <26", "24.0.0", True),
+        (">=18 <26", "26.1.0", False),
+        ("*", "1.2.3", True),
+        ("24.x", "24.9.9", True),
+        ("24.x", "25.0.0", False),
+        ("weird", "1.0.0", None),
+        ("^24 || ^22", "nonsense", None),
+    ]
+    for req, version, expected in cases:
+        assert checks._engines_accepts(req, version) is expected, (req, version)
+
+
+def _write_package_json(checkout, engines):
+    with open(os.path.join(checkout, "package.json"), "w") as f:
+        json.dump({"name": "hermes-agent", "engines": engines}, f)
+
+
+def _add_npm_facts(dirpath, version):
+    path = os.path.join(dirpath, "facts.json")
+    with open(path) as f:
+        facts = json.load(f)
+    facts.setdefault("packages", {})["npm"] = {"version": version}
+    with open(path, "w") as f:
+        json.dump(facts, f)
+
+
+def _paired_install(node_version="26.7.0", lock_version=None, dist_version=None):
+    """A paired install/checkout fixture with node facts, a lock pin and a dist."""
+    td = tempfile.mkdtemp()
+    home = os.path.join(td, "hermes")
+    install = os.path.join(home, "installs", "abc123")
+    checkout = os.path.join(install, "hermes-agent")
+    os.makedirs(os.path.join(checkout, "pm"), exist_ok=True)
+    os.makedirs(os.path.join(home, "tools"), exist_ok=True)
+    _write_node_facts(install, version=node_version)
+    _write_web_dist(checkout, dist_version or node_version)
+    with open(os.path.join(checkout, "pm", "lock.json"), "w") as f:
+        json.dump({"packages": {"node": {"version": lock_version or node_version}}}, f)
+    return home, install, checkout
+
+
+def _run_dashboard(home):
+    with patch.object(checks, "_hermes_home", return_value=home), \
+         patch.object(checks, "_read_config", return_value=(None, {})):
+        os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
+        return checks.check_dashboard()
+
+
+def test_check_dashboard_engines_or_range_accepts_installed_node():
+    """"^24 || ^22" accepts node 22: the old compare read only the first major."""
+    home, _install, checkout = _paired_install(node_version="22.13.1")
+    _write_package_json(checkout, {"node": "^24 || ^22"})
+    result = _run_dashboard(home)
+    assert result["status"] == "healthy", result
+
+
+def test_check_dashboard_engines_real_violation_is_broken():
+    home, _install, checkout = _paired_install(node_version="24.0.0")
+    _write_package_json(checkout, {"node": ">=26.12.1"})
+    result = _run_dashboard(home)
+    assert result["status"] == "broken", result
+    assert result["id"] == "DASHBOARD_NODE_ENGINES_MISMATCH", result
+
+
+def test_check_dashboard_engines_false_node_positive_still_checks_npm():
+    """A `||` branch that accepts node must not hide an npm violation."""
+    home, install, checkout = _paired_install(node_version="22.13.1")
+    _add_npm_facts(install, "10.0.0")
+    _write_package_json(checkout, {"node": "^24 || ^22", "npm": ">=11"})
+    result = _run_dashboard(home)
+    assert result["status"] == "broken", result
+    assert "npm" in result["reason"], result
+
+
+def test_check_dashboard_npm_without_facts_is_unknown():
+    """No npm record in facts.json is not proof npm is missing or too old."""
+    home, _install, checkout = _paired_install(node_version="22.13.1")
+    _write_package_json(checkout, {"npm": ">=10"})
+    result = _run_dashboard(home)
+    assert result["status"] == "unknown", result
+    assert result["id"] == "DASHBOARD_NODE_ENGINES_MISMATCH", result
+    assert "npm" in result["reason"], result
+
+
 def main() -> int:
     failures = 0
     for name in sorted(globals()):

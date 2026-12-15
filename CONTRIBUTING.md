@@ -257,7 +257,7 @@ metadata:
   discovers skills in the working tree (`REPO.glob("skills/*/SKILL.md")`), so its
   README-table, issue-template and routing comparisons see an unstaged skill too.
   It also reads `git ls-files` for the layout check (tracked paths reduced to
-  top-level entries), `check_doc_style.py` scans tracked `*.py`,
+  top-level entries, except `.github/`, which keeps full paths), `check_doc_style.py` scans tracked `*.py`,
   `check_eol_contract.py` reads `git ls-files --eol`, and `gen_changelog.py` reads
   git tags. Stage a new path if you want the style and EOL checks to cover it;
   staging cannot fix a missing routing or table entry — add those entries (or
