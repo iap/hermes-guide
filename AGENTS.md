@@ -139,9 +139,10 @@ host in the PR Environment block.
 > [!NOTE]
 > **An untracked `skills/<name>/` fails the pre-commit hook.** The gates read the
 > working tree, so a new skill directory that is not yet staged breaks the count
-> and routing gates on every commit. Staging does not fix that (and makes the
-> layout gate expect its paths): add the README-table, issue-template and routing
-> entries, or stash/remove the directory.
+> and routing gates on every commit. Staging does not fix that: add the
+> README-table, issue-template and routing entries (and extend
+> `render_docs._WORDS` past thirty-two for a thirty-third skill), or
+> stash/remove the directory.
 
 > [!TIP]
 > **Hermes configuration is YAML**, never JSON. And every diagnosis should end in a
