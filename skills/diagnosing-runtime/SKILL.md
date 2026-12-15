@@ -19,13 +19,15 @@ any `hermes` command on a profile you have not backed up, get explicit
 same-turn consent: any `hermes` invocation can run startup maintenance (for
 example config migrations) before it prints, and that includes `hermes config
 path`, `hermes --version` and every probe in Step 1. Identify the profile with
-read-only evidence first: an explicit `-p/--profile` argument wins; otherwise
-`$HERMES_HOME` (a `<root>/profiles/<p>` path is already a profile), the sticky
-`<root>/active_profile` selection (read when `HERMES_HOME` is unset or names the
-root and the saved profile is not `default`), the default home (POSIX
-`~/.hermes`, native Windows `%LOCALAPPDATA%\hermes`), and `<root>/profiles/<p>`
-for named profiles; `$HERMES_RUNTIME_DIR` overrides tool paths — never hardcode
-`~/.hermes`. If that does not identify the profile to inspect, ask the user
+read-only evidence first: an explicit `-p/--profile` argument wins; otherwise,
+unless `$HERMES_HOME` already points at `<root>/profiles/<p>`, Hermes reads the
+sticky `active_profile` file at the default root (a nested custom home such as
+`~/.hermes/work` still reads `~/.hermes/active_profile`) and re-homes to
+`$HERMES_HOME/profiles/<saved>` when the saved profile is not `default`. The
+default home is POSIX `~/.hermes`, native Windows `%LOCALAPPDATA%\hermes`, and
+`<root>/profiles/<p>` names a profile directly; `$HERMES_RUNTIME_DIR` overrides
+tool paths — never hardcode `~/.hermes`. If that does not identify the profile
+to inspect, ask the user
 rather than invoking Hermes. If consent is refused or the profile cannot be
 verified, stop and explain. Read-only checks need none. Once it runs,
 `hermes config path` prints the config file and its directory is the home.
@@ -197,7 +199,7 @@ When a deep dive spawns subagents (`delegate_task`), keep the swarm cheap enough
 - `DASHBOARD_NODE_OS_FLOOR_MISMATCH` - the pinned Node needs a newer macOS than this host, so the staged binary fails dyld verification and the Web UI cannot build. Pin the newest Node that both satisfies the checkout's `package.json` engines and runs on this macOS (official SHASUMS256 digests in `pm/lock.json`), clear the `source-completion-*` backoff markers only when the update tail has hit its attempt cap (see `diagnosing-update`), then `hermes pm install --without cua-driver` and `hermes pm doctor`. Do not use `hermes pm lock --bump` on this host class (it can hang) or `hermes pm install node`. If no build satisfies both, upgrade macOS, or use `hermes dashboard --skip-build` when a complete dist exists.
 - `DASHBOARD_NODE_ENGINES_MISMATCH` - the reason names `node` or `npm`. Pick the version and the pinning method separately: first find a version that both satisfies `engines` and runs on this host (see the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` floor), then pin it with the method this host supports. On hosts where the pinned Node runs at all and `hermes pm lock --bump` is safe, use `hermes pm lock --bump <label> <version>` then `hermes pm install <label>`. On macOS < 13, `hermes pm lock --bump` can hang or fail, so pin that version in `pm/lock.json` with the official SHASUMS256 digests and run `hermes pm install --without cua-driver` instead (full sequence in `diagnosing-update`). An `engines.npm` mismatch follows the same split: bump with `hermes pm lock --bump npm <version>` where that is safe; on macOS < 13 set `packages.npm.version` and its single target-independent artifact in `pm/lock.json` (the registry tarball URL under the `any` target, plus that tarball's sha256) and install the default closure, then confirm the installed npm with `hermes pm doctor`. Then re-run the scope. When no host-compatible version satisfies `engines.node`, follow the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` repair instead — pin the newest Node that both satisfies `package.json` engines and runs on this host, using the official SHASUMS256 digests in `pm/lock.json`; if no build satisfies both, upgrade macOS or use `hermes dashboard --skip-build` when a complete dist exists. An unevaluable range is reported as unknown, not broken.
 - `DASHBOARD_WEBUI_STALE_BUILD` - the dist is missing, incomplete (no `index.html`), built with a different Node, or has a bad receipt. Run `hermes dashboard` to rebuild. `hermes dashboard --skip-build` only helps when a complete dist already exists.
-- `DASHBOARD_LAZY_INSTALL_DISABLED` - broken: Node is missing or outdated; run `hermes pm install` explicitly, then re-run the scope. Informational (toolchain and UI OK): it only reports that lazy installs are off; no install is needed.
+- `DASHBOARD_LAZY_INSTALL_DISABLED` - broken: Node is missing, outdated, or `pm/lock.json` has no Node pin; if the pin is absent, restore it first (see `diagnosing-update`) because an install cannot recreate it, then run `hermes pm install` explicitly and re-run the scope. Informational (toolchain and UI OK): it only reports that lazy installs are off; no install is needed.
 - `DASHBOARD_CHECKOUT_UNRESOLVED` - no unambiguous hermes-agent checkout under `$HERMES_HOME`, so the check reports unknown rather than guessing at a different install. Identify the active install first: `hermes --version` names the install directory once it runs, and `hermes config path` prints the config file whose directory is the Hermes home; confirm the checkout the finding describes is the install the active launcher uses (`diagnosing-path` covers the install layout and resolution order). With explicit user confirmation, place the Hermes source checkout at `hermes-agent` inside the Hermes home (for example `git clone https://github.com/NousResearch/hermes-agent <home>/hermes-agent`), then re-run `hermes guide dashboard`. If the install identity cannot be verified — the home, the checkout, and its paired facts (`pm/lock.json`, `facts.json`) do not agree — stop and explain rather than guess; do not invent file edits or checkout moves.
 
 ## When to use this vs other skills
