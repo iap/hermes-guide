@@ -37,14 +37,14 @@ the updater's lock (writable non-blocking open, POSIX read-only fallback for a
 root-owned lock, released immediately; no content is written and the lock file
 is never deleted). An explicit
 `hermes guide` or `/hermes-doctor` run makes one further network call: a
-best-effort version check (`git ls-remote --tags`, no writes, fails silently),
-at most once per process, printed after the results. It probes `origin` for a
-git install and the recorded source (or the official repository) otherwise.
-`hermes guide --fast` skips it. An explicit `--update` performs the same lookup
-in both text and JSON modes unless `--fast` is set (it is not bound by the
-once-per-process notice); `--json` suppresses the automatic notice (the document
-must be the only stdout), and the opt-in `proactive` mode makes no version
-check at all
+best-effort version check (`git ls-remote --tags origin`, no writes, fails
+silently; a non-git install makes no call), at most once per process, printed
+after the results. `hermes guide --fast` skips it. An explicit `--update`
+performs its lookup in both text and JSON modes unless `--fast` is set (it is
+not bound by the once-per-process notice), and probes `origin` for a git
+install or the recorded source (the official repository when none is recorded)
+otherwise; `--json` suppresses the automatic notice (the document must be the
+only stdout), and the opt-in `proactive` mode makes no version check at all
 — it is kept off the session boundary so a slow network cannot delay a session
 start. The only
 plugin-scoped setting it declares is the opt-in `proactive` boolean (see
