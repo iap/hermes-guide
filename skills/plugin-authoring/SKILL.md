@@ -101,7 +101,7 @@ hermes plugins list
 hermes skills list
 ```
 
-**Pass:** the plugin appears in `hermes plugins list` as enabled and (one of its commands or tools responds, or — for a plugin without commands or tools — its registered hook callback responds); the skill appears in `hermes skills list` from the intended source.
+**Pass:** the plugin appears in `hermes plugins list` as enabled and the skill appears in `hermes skills list` from the intended source (a bundled skill is namespaced `plugin:skill`). If the plugin registers a command or tool, one of them must respond; if it registers only a hook, that hook callback must respond.
 
 **Fail:** plugin missing — check `plugin.yaml` manifest and `register(ctx)` signature; skill missing — check `SKILL.md` frontmatter and directory name.
 

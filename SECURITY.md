@@ -39,9 +39,9 @@ is never deleted). An explicit
 `hermes guide` or `/hermes-doctor` run makes one further network call: a
 best-effort version check (`git ls-remote --tags origin`, no writes, fails
 silently), at most once per process, printed after the results. `hermes guide
---fast` skips it, and an explicit `--update` performs its lookup in JSON mode
-only when `--fast` is absent; `--json` suppresses the automatic notice (the
-document must be the only stdout), and the opt-in `proactive` mode makes no
+--fast` skips it, and an explicit `--update` performs its lookup in both text
+and JSON modes unless `--fast` is set; `--json` suppresses the automatic notice
+(the document must be the only stdout), and the opt-in `proactive` mode makes no
 version check at all
 — it is kept off the session boundary so a slow network cannot delay a session
 start. The only
