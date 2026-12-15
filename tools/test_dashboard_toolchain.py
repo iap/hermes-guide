@@ -425,9 +425,23 @@ def test_engines_accepts_semver_branches():
         ("24.x", "25.0.0", False),
         ("weird", "1.0.0", None),
         ("^24 || ^22", "nonsense", None),
+        ("22 - 24", "23.0.0", None),  # hyphen range is unsupported, never a false violation
+        ("", "24.0.0", True),  # an empty range is unrestricted
+        ("^24 || ", "24.0.0", True),  # a trailing empty branch is unrestricted too
+        ("<*", "10.0.0", None),  # digit-free range is evaluated, not skipped as a message
+        (">=" + "9" * 5000, "24.0.0", None),  # oversized component is unknown, not a crash
     ]
     for req, version, expected in cases:
         assert checks._engines_accepts(req, version) is expected, (req, version)
+
+
+def test_version_tuple_rejects_unsupported_shapes():
+    """Prerelease, trailing junk and oversized components are unknown."""
+    assert checks._version_tuple("24.13.1") == (24, 13, 1)
+    assert checks._version_tuple("v24.13.1") == (24, 13, 1)
+    for bad in ("24.13.1-rc.1", "24.13.1junk", "9" * 5000):
+        assert checks._version_tuple(bad) is None, bad
+    assert checks._engines_accepts(">=24.0.0", "24.0.0-rc.1") is None
 
 
 def _write_package_json(checkout, engines):
@@ -459,11 +473,18 @@ def _paired_install(node_version="26.7.0", lock_version=None, dist_version=None)
     return home, install, checkout
 
 
-def _run_dashboard(home):
+def _run_dashboard(home, env_disabled=False):
     with patch.object(checks, "_hermes_home", return_value=home), \
          patch.object(checks, "_read_config", return_value=(None, {})):
-        os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
-        return checks.check_dashboard()
+        if env_disabled:
+            os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+        else:
+            os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
+        try:
+            return checks.check_dashboard()
+        finally:
+            if env_disabled:
+                os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
 
 
 def test_check_dashboard_engines_or_range_accepts_installed_node():
@@ -500,6 +521,44 @@ def test_check_dashboard_npm_without_facts_is_unknown():
     assert result["status"] == "unknown", result
     assert result["id"] == "DASHBOARD_NODE_ENGINES_MISMATCH", result
     assert "npm" in result["reason"], result
+
+
+def test_check_dashboard_engines_unknown_does_not_mask_stale_build():
+    """An unevaluable engines range must not hide a confirmed missing dist."""
+    home, _install, checkout = _paired_install(node_version="22.13.1")
+    _write_package_json(checkout, {"node": "22 - 24"})
+    shutil.rmtree(os.path.join(checkout, "hermes_cli", "web_dist"))
+    result = _run_dashboard(home)
+    assert result["status"] == "broken", result
+    assert result["id"] == "DASHBOARD_WEBUI_STALE_BUILD", result
+
+
+def test_check_dashboard_engines_unknown_returns_when_rest_is_healthy():
+    home, _install, checkout = _paired_install(node_version="22.13.1")
+    _write_package_json(checkout, {"node": "22 - 24"})
+    result = _run_dashboard(home)
+    assert result["status"] == "unknown", result
+    assert result["id"] == "DASHBOARD_NODE_ENGINES_MISMATCH", result
+
+
+def test_check_dashboard_lazy_disabled_wins_over_pending_engines():
+    """A confirmed missing pin under disabled lazy installs is not masked."""
+    home, _install, checkout = _paired_install(node_version="22.13.1")
+    with open(os.path.join(checkout, "pm", "lock.json"), "w") as f:
+        json.dump({"packages": {}}, f)
+    _write_package_json(checkout, {"node": "22 - 24"})
+    result = _run_dashboard(home, env_disabled=True)
+    assert result["status"] == "broken", result
+    assert result["id"] == "DASHBOARD_LAZY_INSTALL_DISABLED", result
+
+
+def test_check_dashboard_npm_wildcard_range_is_evaluated():
+    """A digit-free npm range like "*" is a range, not a refusal message."""
+    home, install, checkout = _paired_install(node_version="22.13.1")
+    _add_npm_facts(install, "10.0.0")
+    _write_package_json(checkout, {"npm": "*"})
+    result = _run_dashboard(home)
+    assert result["status"] == "healthy", result
 
 
 def main() -> int:

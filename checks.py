@@ -3174,9 +3174,10 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         ("The PM-managed Node version differs from the lockfile pin, so the "
         "dashboard Web UI build uses a toolchain the lock does not describe."),
         ("Check the lock pin against the host's macOS floor first (see "
-        "`DASHBOARD_NODE_OS_FLOOR_MISMATCH`), then ask the user to confirm "
-        "before running `hermes pm install node` (explicit install bypasses "
-        "the lazy-install policy), and verify with `hermes guide dashboard`."),
+        "`DASHBOARD_NODE_OS_FLOOR_MISMATCH`), confirm the active launcher uses "
+        "this checkout, and get the user's approval, then run `hermes pm "
+        "install node` (explicit install bypasses the lazy-install policy) and "
+        "verify with `hermes guide dashboard`."),
     ),
     "DASHBOARD_NODE_OS_FLOOR_MISMATCH": (
         "dashboard node OS floor mismatch",
@@ -3194,12 +3195,14 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "dashboard node engines mismatch",
         ("The installed Node/npm does not satisfy package.json engines, so "
         "`npm ci --engine-strict` fails during the Web UI build."),
-        ("Test the installed version against every `||` branch first (this "
-        "check compares only the first major). Then install a satisfying "
-        "version: `hermes pm lock --bump <label> <ver>` then `hermes pm "
-        "install <label>`; on macOS < 13 hand-set the pin in pm/lock.json and "
-        "run `hermes pm install --without cua-driver` (see "
-        "`diagnosing-update`). Re-run `hermes guide dashboard`."),
+        ("Confirm the active launcher uses this checkout and get explicit "
+        "approval before changing a pin or installing. On macOS < 13 hand-set "
+        "a pin that both satisfies engines and runs here in pm/lock.json, then "
+        "run `hermes pm install --without cua-driver`; elsewhere run `hermes "
+        "pm lock --bump <label> <ver>` then `hermes pm install <label>`. If no "
+        "build satisfies both engines and this macOS, keep the pin and "
+        "upgrade macOS or use `hermes dashboard --skip-build`. An unsupported "
+        "range reads as unknown, not broken."),
     ),
     "DASHBOARD_WEBUI_STALE_BUILD": (
         "dashboard web UI stale",
@@ -3212,11 +3215,13 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "dashboard lazy installs disabled",
         ("Lazy installs are disabled while Node is missing or outdated, so the "
         "dashboard build refuses to fetch the toolchain it needs."),
-        ("Restore a missing Node pin first (an install cannot recreate it), "
-        "then run `hermes pm install --without cua-driver` on macOS < 13 (a "
-        "bare install pulls the incompatible driver) or `hermes pm install` "
-        "elsewhere - it bypasses the lazy policy - and re-run "
-        "`hermes guide dashboard`."),
+        ("Recover an unreadable pm/lock.json before any PM command; if it is "
+        "valid but has no Node pin, restore one that satisfies engines and "
+        "the host floor. Confirm the active launcher uses this checkout, get "
+        "the user's approval, then run `hermes pm install --without "
+        "cua-driver` on macOS < 13 (a bare install pulls the incompatible "
+        "driver) or `hermes pm install` elsewhere, and re-run `hermes guide "
+        "dashboard`."),
     ),
     "DASHBOARD_CHECKOUT_UNRESOLVED": (
         "dashboard checkout unresolved",
@@ -3637,9 +3642,9 @@ def _check_gateway_logs(home):
             "detail": detail + notes}
 
 
-_VERSION_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?")
+_VERSION_RE = re.compile(r"^v?(\d{1,9})(?:\.(\d{1,9}))?(?:\.(\d{1,9}))?$")
 _COMPARATOR_RE = re.compile(
-    r"^(>=|<=|>|<|=|\^|~)?\s*v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?$")
+    r"^(>=|<=|>|<|=|\^|~)?\s*v?(\d{1,9})(?:\.(\d{1,9}|[xX*]))?(?:\.(\d{1,9}|[xX*]))?$")
 
 
 def _version_tuple(text):
@@ -3720,12 +3725,15 @@ def _engines_accepts(req, version):
             else:
                 merged.append(token)
         if not merged:
-            return None
+            verdicts.append(True)  # npm reads an empty branch as unrestricted
+            continue
         parts = [_comparator_accepts(token, have) for token in merged]
-        if False in parts:
-            verdicts.append(False)
-        elif None in parts:
+        if None in parts:
+            # An unsupported token (hyphen range, prerelease bound, ...) makes
+            # the whole branch uncertain; a False beside it is not evidence.
             verdicts.append(None)
+        elif False in parts:
+            verdicts.append(False)
         else:
             verdicts.append(True)
     if True in verdicts:
@@ -3972,8 +3980,9 @@ def check_dashboard():
         if not isinstance(req, str):
             continue
         # engines.npm may be a message string (not a version range)
-        # e.g. "npm is not supported, use pnpm". Skip if not a version.
-        if label == "npm" and not re.search(r"\d", req):
+        # e.g. "npm is not supported, use pnpm". Skip only that shape: a
+        # digit-free range such as "*" or "<*" is still a range.
+        if label == "npm" and not re.search(r"\d", req) and re.search(r"[a-wyzA-WYZ]", req):
             continue
         if installed is None:
             engines_findings.append(("unknown", label, req, None))
@@ -3993,6 +4002,10 @@ def check_dashboard():
                 "reason": f"{label} {installed} violates engines {req}",
                 "detail": [f"installed {label}: {installed}", f"engines.{label}: {req}"],
             }
+    # An unevaluable result is held instead of returned: a confirmed failure
+    # below (lazy policy, missing receipt) must win, and this is returned only
+    # if nothing else fails.
+    pending_engines = None
     if engines_findings:
         _state, label, req, installed = engines_findings[0]
         reason = (
@@ -4003,7 +4016,7 @@ def check_dashboard():
         detail = [f"engines.{label}: {req}"]
         if installed is not None:
             detail.append(f"installed {label}: {installed}")
-        return {
+        pending_engines = {
             "id": "DASHBOARD_NODE_ENGINES_MISMATCH",
             "status": "unknown",
             "reason": reason,
@@ -4080,12 +4093,14 @@ def check_dashboard():
                 "detail": build_json,
             }
     if not lazy:
-        return {
+        return pending_engines or {
             "id": "DASHBOARD_LAZY_INSTALL_DISABLED",
             "status": "informational",
             "reason": "lazy installs disabled (toolchain OK, web UI present)",
             "detail": "HERMES_DISABLE_LAZY_INSTALLS is set" if env_disabled else "security.allow_lazy_installs is false",
         }
+    if pending_engines:
+        return pending_engines
     return {
         "status": "healthy",
         "reason": "dashboard toolchain OK",
