@@ -15,7 +15,7 @@ Learn these from the guard, not from memory — each one names its own script.
 |---|---|---|
 | Hermes CLI | upstream `hermes …` | Whatever Hermes prints. Parse it inside a check; never rebrand or rewrite a Hermes message as ours |
 | Plugin UX | `__init__.py` + `checks.py` | Check **envelopes** (`status` / `reason` / `detail`, plus `id` / `impact` / `fix` on broken and unknown); `+/x/~/?` marks; `hermes guide` exits `0` healthy, `1` broken/unknown, `2` bad scope |
-| Repo harness | `tools/` (`tests/` for the scanner-hygiene guard only) | Machine output — `OK:` / `FAIL` / `error:`, success on stdout, failures on stderr, non-zero exit. `--selftest` / `--warn` stay harness-only |
+| Repo harness | `tools/` (`tests/` for the scanner-hygiene guard and the pytest bridge) | Machine output — `OK:` / `FAIL` / `error:`, success on stdout, failures on stderr, non-zero exit. `--selftest` / `--warn` stay harness-only |
 
 - **Broken and unknown findings carry `id` / `impact` / `fix`.** `id` is a
   `SCREAMING_SNAKE` key in `checks.FINDING_IDS`; `impact` is what the user
@@ -107,7 +107,16 @@ sub-categories — so audit the list by hand before each release (CONTRIBUTING.m
 - File/symbol citations (a repository path followed by `::` and a symbol, or by
   a line number) must resolve against the revision in
   `.github/upstream-drift.baseline`
-  (`check_citation_integrity.py --src <checkout>`).
+  (`check_citation_integrity.py --src <checkout>`). The cited symbols live in the
+  Hermes tree, so fetch the pinned baseline commit into that checkout before
+  running the check — `git -C "<checkout>" fetch --depth 1 origin "$pin"`, where
+  `$pin` is the revision read from `.github/upstream-drift.baseline`
+  (utf-8-sig decoded, stripped) — then run `check_citation_integrity.py --src <checkout>`
+  with the script's default revision (the baseline file). This fetch-before-check
+  ordering matches reusable-ci.yml. To re-pin after an upstream release, run
+  `check_upstream_drift.py` and follow its instruction: edit
+  `.github/upstream-drift.baseline` to the reported upstream head, then re-run
+  the citation check and the hermetic gates.
 - Every skill must still be *installable* under the upstream scanner at the
   revision pinned in `.github/install-scan.pin`, at community trust
   (`check_install_scan.py --src <checkout>`). That pin is deliberately separate

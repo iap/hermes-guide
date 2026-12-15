@@ -184,7 +184,7 @@ while Qodo auto-reviews each head (manual `/agentic_review` only when Qodo has
 never reviewed the PR). Mention `@coderabbitai`
 for follow-up chat. See the [command reference](https://docs.coderabbit.ai/reference/review-commands).
 
-A `CodeRabbit` check reporting `skipping` on a PR is the expected state with
+A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
 review queued. In that state it records that no pass was queued and the review
 waits for the explicit request above; it is not a clean verdict, not a decline,

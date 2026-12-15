@@ -1,7 +1,7 @@
 ---
 name: diagnosing-runtime
 description: "Diagnose Hermes runtime failures — CLI commands that produce no output, exit 0 with no diagnostic text, hang, or return empty (e.g. hermes guide prints nothing, hermes --version is blank). Covers stuck source updates, broken node dependencies, and recovery routes when the runtime itself is the problem."
-version: 1.0.8
+version: 1.1.0
 metadata:
   hermes:
     tags: [hermes, runtime, cli, node, update, recovery, troubleshooting]
@@ -14,11 +14,29 @@ When the Hermes CLI itself is broken — commands produce no output, exit 0 with
 no diagnostic text, hang, or return empty — the problem is the runtime, not
 any config surface. This skill covers the diagnosis and recovery.
 
-Resolve `$HERMES_HOME` first — every path below hangs off it: `hermes config
-path` prints the config file, its directory is the home (POSIX default
-`~/.hermes`, native Windows `%LOCALAPPDATA%\hermes`). Named profiles re-home
-to `<root>/profiles/<p>`, and `$HERMES_RUNTIME_DIR` overrides tool paths —
-never hardcode `~/.hermes`.
+Resolve `$HERMES_HOME` first — every path below hangs off it. Before running
+any `hermes` command on a profile you have not backed up, get explicit
+same-turn consent: any `hermes` invocation can run startup maintenance (for
+example config migrations) or early recovery before it prints, and that
+includes `hermes config path` and every probe in Step 1. `hermes --version`
+skips normal CLI initialization but still runs the interrupted-pull recovery,
+and falls into full startup when container routing may be active, so it is
+under the same rule. Identify the profile with
+read-only evidence first: an explicit `-p/--profile` argument wins; otherwise,
+unless `$HERMES_HOME` already points at `<root>/profiles/<p>` or the process is a
+supervised/gateway child (`HERMES_SUPERVISED_CHILD`,
+`HERMES_S6_SUPERVISED_CHILD`, or the external-supervisor markers, which
+deliberately ignore it), Hermes reads the
+sticky `active_profile` file at the default root (a nested custom home such as
+`~/.hermes/work` still reads `~/.hermes/active_profile`) and re-homes to
+`$HERMES_HOME/profiles/<saved>` when the saved profile is not `default`. The
+default home is POSIX `~/.hermes`, native Windows `%LOCALAPPDATA%\hermes`, and
+`<root>/profiles/<p>` names a profile directly; `$HERMES_RUNTIME_DIR` overrides
+tool paths — never hardcode `~/.hermes`. If that does not identify the profile
+to inspect, ask the user
+rather than invoking Hermes. If consent is refused or the profile cannot be
+verified, stop and explain. Read-only checks need none. Once it runs,
+`hermes config path` prints the config file and its directory is the home.
 
 ## Symptoms
 
@@ -31,7 +49,10 @@ never hardcode `~/.hermes`.
 ## Step 1 — Confirm the scope, per probe
 
 Run these in order; route on the FIRST one that misbehaves, not on the first
-that works:
+that works.
+
+Consent for these probes follows the rule at the top of this skill. If it was
+refused, stop and explain instead of running them.
 
 ```bash
 hermes --version
@@ -175,6 +196,17 @@ When a deep dive spawns subagents (`delegate_task`), keep the swarm cheap enough
 - **Timeout budget:** a 990s timeout was observed on the installed Hermes (2026-11-06), but the pinned Hermes has no child-timeout default — an optional configured timeout is an inactivity cap. Diagnose a timed-out delegate by checking child progress (last API call / tool) and the configured timeout, not a presumed default. Prefer explicit, short budgets per task and re-run with narrower `goal`/`context` instead of raising the deadline.
 - **Context budget:** keep per-turn input tokens small. Large inputs lengthen child work and provider cost, and align (by correlation only) with keepalive pressure (see `diagnosing-gateway` §3b); never attribute a disconnect to context size without independent stall evidence. Pass file paths, not file contents, in `context`; let the child read what it needs.
 - **Swarm shape:** split by surface (project core, probe/tests, PR diff, skill mapping), each child self-contained — the child knows nothing of the parent conversation. After all children return, the parent synthesizes; children return findings only and never mutate.
+
+## Dashboard scope (Web UI build + PM node)
+
+`hermes guide dashboard` checks the Web UI build and the PM-managed Node it uses. Every repair below changes state - present it as an option, name what it changes, and wait for explicit same-turn confirmation before running it; read-only checks need none. Before changing a pin or installing packages, confirm the checkout the finding describes is the install the active launcher uses. `hermes pm` acts on the active install, not on your current directory, and any `hermes` invocation can run startup maintenance (for example config migrations) before it prints, so get consent before running one on a profile you have not backed up; `hermes --version` names the install directory once it runs. If they differ or either cannot be verified, stop and explain. Map each id to a first move:
+
+- `DASHBOARD_NODE_OUTDATED` - read the reason first. A version mismatch ("PM node X differs from lock Y") means: check the lock pin against the host's macOS floor before installing — run `hermes pm install node` only when the host meets the floor (an explicit install bypasses the lazy-install policy), then re-run the scope; otherwise follow the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` repair. "Toolchain indeterminate" means the check could not read a lock pin or PM facts - find the missing evidence (`pm/lock.json`, `facts.json`) before installing anything.
+- `DASHBOARD_NODE_OS_FLOOR_MISMATCH` - the pinned Node needs a newer macOS than this host, so the staged binary fails dyld verification and the Web UI cannot build. Pin the newest Node that both satisfies the checkout's `package.json` engines and runs on this macOS (official SHASUMS256 digests in `pm/lock.json`), clear the `source-completion-*` backoff markers only when the update tail has hit its attempt cap (see `diagnosing-update`), then `hermes pm install --without cua-driver` and `hermes pm doctor`. Do not use `hermes pm lock --bump` on this host class (it can hang) or `hermes pm install node`. If no build satisfies both, upgrade macOS, or use `hermes dashboard --skip-build` when a complete dist exists.
+- `DASHBOARD_NODE_ENGINES_MISMATCH` - the reason names `node` or `npm`. First test the installed version against the full range, every `||` branch: the check compares only the first major, so a range like `^24 || ^22` is reported even when the installed Node satisfies `^22`. If a branch accepts it, explain the check's limitation and leave the toolchain alone - but still evaluate the other requirement (`npm` when `node` was the false positive), because the check reports only the first mismatch. Otherwise pick the version and the pinning method separately: first find a version that both satisfies `engines` and runs on this host (see the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` floor), then pin it with the method this host supports. On hosts other than macOS < 13, use `hermes pm lock --bump <label> <version>` then `hermes pm install <label>`. On macOS < 13, `hermes pm lock --bump` can hang or fail, so pin that version in `pm/lock.json` with the official SHASUMS256 digests and run `hermes pm install --without cua-driver` instead (full sequence in `diagnosing-update`). An `engines.npm` mismatch follows the same split: bump with `hermes pm lock --bump npm <version>` on other hosts; on macOS < 13 set `packages.npm.version` and its single target-independent artifact in `pm/lock.json` (the registry tarball URL under the `any` target, plus that tarball's sha256) and run `hermes pm install --without cua-driver`, then confirm the installed npm with `hermes pm doctor`. Then re-run the scope. When no host-compatible version satisfies `engines.node`, follow the `DASHBOARD_NODE_OS_FLOOR_MISMATCH` repair instead — pin the newest Node that both satisfies `package.json` engines and runs on this host, using the official SHASUMS256 digests in `pm/lock.json`; if no build satisfies both, upgrade macOS or use `hermes dashboard --skip-build` when a complete dist exists. An unevaluable range is reported as unknown, not broken.
+- `DASHBOARD_WEBUI_STALE_BUILD` - the dist is missing, incomplete (no `index.html`), built with a different Node, or has a bad receipt. Run `hermes dashboard` to rebuild. `hermes dashboard --skip-build` only helps when a complete dist already exists.
+- `DASHBOARD_LAZY_INSTALL_DISABLED` - broken: Node is missing, outdated, or `pm/lock.json` is unreadable or has no Node pin. Check the lockfile read-only first: if it is malformed or unreadable, stop and recover it before any PM command; if it is valid but has no Node pin, restore the pin (`hermes pm lock --bump node <version>` where safe, or the hand-set pin in `diagnosing-update`) because an install cannot recreate it; then run `hermes pm install --without cua-driver` on macOS < 13 (a bare install pulls the incompatible driver) or `hermes pm install` elsewhere, and re-run the scope. Informational (toolchain and UI OK): it only reports that lazy installs are off; no install is needed.
+- `DASHBOARD_CHECKOUT_UNRESOLVED` - no unambiguous hermes-agent checkout under `$HERMES_HOME`, so the check reports unknown rather than guessing at a different install. Identify the active install first: `hermes --version` names the install directory once it runs, and `hermes config path` prints the config file whose directory is the Hermes home; confirm the checkout the finding describes is the install the active launcher uses (`diagnosing-path` covers the install layout and resolution order). With explicit user confirmation, place the Hermes source checkout at `hermes-agent` inside the Hermes home (for example `git clone https://github.com/NousResearch/hermes-agent <home>/hermes-agent`), then re-run `hermes guide dashboard`. If the install identity cannot be verified — the home, the checkout, and its paired facts (`pm/lock.json`, `facts.json`) do not agree — stop and explain rather than guess; do not invent file edits or checkout moves.
 
 ## When to use this vs other skills
 

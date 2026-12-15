@@ -208,7 +208,7 @@ stating itself.
 ## Adding or changing a skill
 
 A skill is one directory, `skills/<name>/SKILL.md`, with YAML frontmatter
-carrying exactly three keys:
+carrying four top-level keys (`name`, `description`, `version`, `metadata`):
 
 ```yaml
 ---
@@ -241,6 +241,27 @@ metadata:
 - **Verification.** Every `diagnosing-*` skill carries a concrete
   `## Verification` (or `## Apply and verify`) section. Use the scaffold in
   [docs/agent/verification-template.md](docs/agent/verification-template.md).
+- **Version bump levels.** Typo or formatting → patch; new content or step →
+  minor; structural rewrite → major.
+- **Repo-only checks.** These run only for contributions to hermes-guide;
+  external projects use their own CI: `python tools/check_gates.py` (hermetic
+  tier), `python tools/render_docs.py --write` (regenerate inventory blocks),
+  `python tools/test_skill_counts.py` (README table + issue-template parity),
+  `python tools/check_skill_version_bump.py origin/master` (every changed
+  SKILL.md bumps up), and `python tools/check_cli_surface.py` (validates cited
+  `hermes <cmd> <sub>` commands against the installed CLI at top-level and one
+  subcommand depth; plugin commands come from a static mirror).
+  `render_docs._word_num()` spells numbers up to thirty-two; a thirty-third
+  skill needs `_WORDS` extended in the same commit.
+- **Staging changes coverage, not the parity result.** `test_skill_counts`
+  discovers skills in the working tree (`REPO.glob("skills/*/SKILL.md")`), so its
+  README-table, issue-template and routing comparisons see an unstaged skill too.
+  It also reads `git ls-files` for the layout check (tracked paths reduced to
+  top-level entries), `check_doc_style.py` scans tracked `*.py`,
+  `check_eol_contract.py` reads `git ls-files --eol`, and `gen_changelog.py` reads
+  git tags. Stage a new path if you want the style and EOL checks to cover it;
+  staging cannot fix a missing routing or table entry — add those entries (or
+  remove the untracked directory) instead.
 
 ### Content rules
 

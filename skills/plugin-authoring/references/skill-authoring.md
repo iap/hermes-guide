@@ -53,8 +53,8 @@ The final non-empty line must be dated and upstream-anchored:
 
 - Refresh the date when you re-check facts against upstream.
 - Leave it alone when you only reworded prose.
-- The guard (`check_skill_provenance.py`) requires: final non-empty line, a
-  date in `YYYY-MM-DD`, the word "upstream", and a revision reference
+- The provenance rule a gated repository enforces expects: final non-empty
+  line, a date in `YYYY-MM-DD`, the word "upstream", and a revision reference
   (backticked hex SHA ≥7 chars, or the words `commit`/`baseline`/`main`).
 
 ### Version bumps
@@ -64,27 +64,6 @@ The final non-empty line must be dated and upstream-anchored:
 | Typo/formatting | patch |
 | New content/step | minor |
 | Structural rewrite | major |
-
-### Routing (for diagnosing-* skills)
-
-Every new `diagnosing-*` skill needs:
-1. A bullet in `hermes-configuration-guide`'s `## Routing` section.
-2. An entry in the README table.
-3. An entry in `.github/ISSUE_TEMPLATE/skill-drift.yml` dropdown.
-
-`render_docs.py --write` refreshes the generated inventory block in AGENTS.md
-and README.md automatically.
-
-### Registration
-
-After adding or editing a skill, run:
-
-```bash
-python tools/render_docs.py --write
-python tools/check_skill_version_bump.py origin/master
-python tools/check_skill_provenance.py
-python tools/test_skill_counts.py        # CI-tier: README table + issue template parity
-```
 
 ### Verification
 
@@ -100,15 +79,16 @@ hermes plugins list
 # Skill: verify it's discovered
 hermes skills list
 # Should show your skill from the intended source
-
-# For contributions to this repository, run the hermetic gates
-python tools/check_gates.py
 ```
 
-Pass: plugin appears in `hermes plugins list` as enabled; invoking a
-plugin command confirms it loaded; skill appears in
-`hermes skills list` from the intended source; every hermetic gate in
-`python tools/check_gates.py --list` passes.
+Pass: plugin appears in `hermes plugins list` as enabled. If it registers a
+command or tool, invoking one confirms it loaded; if it registers only a hook,
+trigger the event in a test profile (or an automated test) and assert the
+callback's effect. A tap-installed skill appears in `hermes skills list` -
+verify its origin by the `identifier` in the active profile's
+`skills/.hub/lock.json`, and confirm `skill_view` loads that copy (a project
+skill can shadow a same-named tap skill). A plugin-bundled skill loads as
+`plugin:skill` via `skill_view` (the CLI list reads the filesystem catalog).
 
 Fail: plugin not listed — check `plugin.yaml` syntax and that the directory is
 on the skills/plugins path; skill not found — check the directory name matches
