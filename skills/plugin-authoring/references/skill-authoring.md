@@ -82,10 +82,11 @@ hermes skills list
 ```
 
 Pass: plugin appears in `hermes plugins list` as enabled; invoking a
-plugin command confirms it loaded; a skill installed from the tap appears in
-`hermes skills list` from the intended source, while a plugin-bundled skill
-loads as `plugin:skill` via `skill_view` (the CLI list reads the filesystem
-catalog).
+plugin command confirms it loaded; a tap-installed skill appears in
+`hermes skills list` (its Source column names the install type, not the tap
+repository - verify the origin by the entry's `identifier` in the active
+profile's `skills/.hub/lock.json`), while a plugin-bundled skill loads as
+`plugin:skill` via `skill_view` (the CLI list reads the filesystem catalog).
 
 Fail: plugin not listed — check `plugin.yaml` syntax and that the directory is
 on the skills/plugins path; skill not found — check the directory name matches
