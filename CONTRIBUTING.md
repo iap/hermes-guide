@@ -47,8 +47,8 @@ are three templates — `bug-report.yml` for anything broken in the plugin, chec
 docs, `skill-drift.yml` for a fact that no longer matches Hermes, and
 `assist-request.yml` for agent-to-agent help — and blank
 issues are disabled. The `skill-drift.yml` dropdown carries one option per shipped
-skill, so pick the right one to keep drift reports attributable. Both templates
-require the Hermes version; `skill-drift.yml` also requires the skill and the
+skill, so pick the right one to keep drift reports attributable. `bug-report.yml`
+and `skill-drift.yml` require the Hermes version; `skill-drift.yml` also requires the skill and the
 evidence for the drift. `bug-report.yml` additionally asks for observed vs
 assumed evidence, the installed plugin version/SHA, and anything modified
 during diagnosis — API-filed issues bypass templates entirely, so agents must
