@@ -73,8 +73,9 @@ jobs:
             -o "$RUNNER_TEMP/pr_metadata_labels.py" || {
               # Fail open AND say so in the output the later steps compare
               # against: without labels=[] the empty string is not "[]", so the
-              # apply step would try to parse "" as JSON and fail.
-              echo "  could not fetch the parser from the base commit; leaving labels unchanged"
+              # apply step would try to parse "" as JSON and fail. The warning
+              # annotation keeps the fail-open visible instead of a silent green.
+              echo "::warning title=PR metadata labels::could not fetch the parser from the base commit; leaving labels unchanged"
               echo "labels=[]" >> "$GITHUB_OUTPUT"
               exit 0
             }
