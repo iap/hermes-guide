@@ -198,7 +198,8 @@ def greptile_state(data: dict) -> dict:
         if _login(t["author"]) == GREPTILE_LOGIN and not t["resolved"]
     ]
     check = _latest_check(data["checks"], "Greptile Review")
-    if open_threads:
+    blocking = any(r["state"] == "CHANGES_REQUESTED" for r in on_head)
+    if open_threads or blocking:
         state = "findings"
     elif on_head:
         state = "clean"
@@ -246,14 +247,18 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         and not NOOP_RE.search(check.get("summary") or "")
     )
     pending = bool(check and check["status"] in {"queued", "in_progress"})
-    if open_threads:
+    submitted = [r for r in on_head if r.get("submitted")]
+    approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
+    changes = [r["submitted"] for r in submitted if r["state"] == "CHANGES_REQUESTED"]
+    # A later COMMENTED never clears a standing CHANGES_REQUESTED; only a
+    # later APPROVED does.
+    blocking = bool(changes) and (not approved or max(approved) < max(changes))
+    if open_threads or blocking:
         state = "findings"
-    elif on_head and any(r["state"] in {"APPROVED", "COMMENTED"} for r in on_head):
+    elif on_head and check_ok:
         state = "clean"
-    elif on_head and any(r["state"] == "CHANGES_REQUESTED" for r in on_head):
-        state = "findings"
-    elif check_ok and _head_bound(up_to, data["head"]):
-        state = "clean"
+    elif check_ok:
+        state = "record-mismatch"
     elif reset and now < reset:
         state = "rate-limited"
     elif pending:
@@ -271,19 +276,23 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     }
 
 
-def next_action(states: list[dict], trigger_on_head: bool) -> str:
+def next_action(states: list[dict], qodo_trigger: bool, cr_trigger: bool) -> str:
     by = {s["bot"]: s for s in states}
     auto_open = by["qodo"]["open"] + by["greptile"]["open"]
     if auto_open:
         return "TRIAGE_AUTO_FINDINGS"
+    if by["qodo"]["state"] == "not-heard":
+        return "WAIT_QODO"
+    if by["qodo"]["state"] == "stale":
+        return "WAIT_QODO" if qodo_trigger else "QODO_RETRIGGER_ONCE"
     cr = by["coderabbit"]
     if cr["state"] == "clean":
         return "MERGE_IF_AUTHORIZED"
     if cr["state"] == "rate-limited":
         return f"WAIT_UNTIL {cr['reset']}"
-    if cr["state"] in {"pending", "findings"}:
+    if cr["state"] in {"pending", "findings", "record-mismatch"}:
         return "WAIT_CODERABBIT"
-    if trigger_on_head:
+    if cr_trigger:
         return "WAIT_CODERABBIT"
     return "TRIGGER_CODERABBIT_ONCE"
 
@@ -296,20 +305,34 @@ def evaluate(data: dict, now: datetime) -> dict:
     # Earlier of the commit date and the first check-run; empty means fail closed.
     boundary = min(boundary_candidates) if boundary_candidates else None
     triggers = [c for c in data["comments"] if TRIGGER_RE.match(c["body"] or "")]
-    trigger_on_head = any(
-        boundary is None or (_ts(c["created"]) or now) >= boundary for c in triggers
+    on_head_triggers = [
+        c
+        for c in triggers
+        if boundary is None or (_ts(c["created"]) or now) >= boundary
+    ]
+    qodo_trigger = any(
+        re.match(r"^/agentic_review(?:\s|$)", c["body"] or "") for c in on_head_triggers
+    )
+    cr_trigger = any(
+        re.match(r"^@coderabbitai", c["body"] or "") for c in on_head_triggers
     )
     open_threads = [t for t in data["threads"] if not t["resolved"]]
     required = data["status"]
     gate_ok = required["state"] == "success" and "gate" in required["contexts"]
     codeql = _latest_check(data["checks"], "CodeQL")
     ci_ok = gate_ok and bool(codeql and codeql["conclusion"] == "success")
-    action = next_action(states, trigger_on_head)
-    ready = (
-        all(s["state"] == "clean" for s in states)
-        and not open_threads
-        and ci_ok
-    )
+    action = next_action(states, qodo_trigger, cr_trigger)
+    blockers: list[str] = []
+    if not ci_ok:
+        blockers.append("ci")
+    blockers.extend(f"{s['bot']}:{s['state']}" for s in states if s["state"] != "clean")
+    if open_threads:
+        blockers.append(f"threads:{len(open_threads)}")
+    ready = not blockers
+    if ready:
+        action = "MERGE_IF_AUTHORIZED"
+    elif action == "MERGE_IF_AUTHORIZED":
+        action = "BLOCKED " + ",".join(blockers)
     return {
         "head": head,
         "states": states,
@@ -317,8 +340,8 @@ def evaluate(data: dict, now: datetime) -> dict:
             {"path": t["path"], "line": t["line"], "author": t["author"]} for t in open_threads
         ],
         "ci_ok": ci_ok,
-        "trigger_on_head": trigger_on_head,
-        "action": "MERGE_IF_AUTHORIZED" if ready else action,
+        "trigger_on_head": qodo_trigger or cr_trigger,
+        "action": action,
         "ready": ready,
     }
 
@@ -326,8 +349,11 @@ def evaluate(data: dict, now: datetime) -> dict:
 def _selftest() -> int:
     head = "0123456789abcdef0123456789abcdef01234567"
     failures: list[str] = []
+    count = 0
 
     def case(name: str, got, want) -> None:
+        nonlocal count
+        count += 1
         if got != want:
             failures.append(f"{name}: got {got!r}, want {want!r}")
 
@@ -472,10 +498,106 @@ def _selftest() -> int:
         )["state"],
         "not-heard",
     )
+    done = [
+        {
+            "user": CODERABBIT_LOGIN,
+            "state": "APPROVED",
+            "commit": head,
+            "submitted": "2026-12-19T01:00:00Z",
+            "body": "",
+        },
+        {
+            "user": CODERABBIT_LOGIN,
+            "state": "CHANGES_REQUESTED",
+            "commit": head,
+            "submitted": "2026-12-19T02:00:00Z",
+            "body": "",
+        },
+    ]
+    ok_check = [
+        {
+            "name": "CodeRabbit",
+            "status": "completed",
+            "conclusion": "success",
+            "started": "2026-12-19T02:00:00Z",
+            "summary": "",
+        }
+    ]
+    case(
+        "greptile blocking verdict is not clean",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": GREPTILE_LOGIN,
+                        "state": "CHANGES_REQUESTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:00:00Z",
+                        "body": "",
+                    }
+                ],
+                "checks": [],
+                "threads": [],
+            }
+        )["state"],
+        "findings",
+    )
+    case(
+        "latest coderabbit verdict wins",
+        coderabbit_state(
+            {"head": head, "reviews": done, "comments": [], "checks": ok_check, "threads": []},
+            now,
+        )["state"],
+        "findings",
+    )
+    cleared = [
+        {**done[1], "submitted": "2026-12-19T01:00:00Z"},
+        {**done[0], "submitted": "2026-12-19T03:00:00Z"},
+    ]
+    case(
+        "later approval clears coderabbit block",
+        coderabbit_state(
+            {"head": head, "reviews": cleared, "comments": [], "checks": ok_check, "threads": []},
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "green check without review row",
+        coderabbit_state(
+            {"head": head, "reviews": [], "comments": [], "checks": ok_check, "threads": []},
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+
+    def states(q: str, g: str, c: str) -> list[dict]:
+        return [
+            {"bot": "qodo", "state": q, "open": 0},
+            {"bot": "greptile", "state": g, "open": 0},
+            {"bot": "coderabbit", "state": c, "open": 0, "reset": None},
+        ]
+
+    case(
+        "coderabbit waits for qodo",
+        next_action(states("not-heard", "clean", "not-heard"), False, False),
+        "WAIT_QODO",
+    )
+    case(
+        "qodo trigger does not block coderabbit",
+        next_action(states("clean", "clean", "not-heard"), True, False),
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "coderabbit trigger on head blocks",
+        next_action(states("clean", "clean", "not-heard"), False, True),
+        "WAIT_CODERABBIT",
+    )
     for f in failures:
         print("FAIL:", f)
     if not failures:
-        print(f"OK: review_state selftest ({16 - len(failures)}/16 cases)")
+        print(f"OK: review_state selftest ({count - len(failures)}/{count} cases)")
     return 1 if failures else 0
 
 
