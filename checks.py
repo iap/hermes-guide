@@ -2867,7 +2867,7 @@ def _check_update_lock_only(home):
         return {
             "id": "UPDATE_LOCK_MALFORMED",
             "status": "unknown",
-            "reason": f"unreadable update lock: {lock_path}",
+            "reason": "unreadable update lock",
             "detail": lock_path,
         }
     # PID liveness cannot exclude PID reuse: a recycled PID reads alive.
