@@ -417,10 +417,23 @@ def main() -> int:
 
             mod.assess_skills = _fake_skills
             mod.assess_plugin = _fake_plugin
+            (Path(td) / "skills").mkdir()
+            # A plugin-only target has no skills tap: the plugin is still scanned.
+            plugin_only = Path(td) / "plugin-only"
+            plugin_only.mkdir()
+            seen_default: list[object] = []
+            seen_plugin_only: list[object] = []
             try:
                 rc = mod.main(
                     ["check_install_scan.py", "--src", str(src), "--target", td]
                 )
+                seen_default = list(seen_targets)
+                seen_targets.clear()
+                rc2 = mod.main(
+                    ["check_install_scan.py", "--src", str(src),
+                     "--target", str(plugin_only)]
+                )
+                seen_plugin_only = list(seen_targets)
             finally:
                 (mod.INSTALL_SCAN_PIN, mod.load_modules, mod.assess_skills,
                  mod.assess_plugin, mod.SCANNER_SOURCES) = saved
@@ -430,9 +443,12 @@ def main() -> int:
                     sys.modules["check_citation_integrity"] = saved_module
             expect("main uses the scanner pin", set(seen), {"a" * 40})
             expect("main ignores the citation baseline", "b" * 40 in seen, False)
-            expect("main scans the requested target", seen_targets,
+            expect("main scans the requested target", seen_default,
                    [Path(td).resolve() / "skills", Path(td).resolve()])
             expect("main exits 0 with fake scanners", rc, 0)
+            expect("plugin-only target scans the plugin",
+                   seen_plugin_only, [plugin_only.resolve()])
+            expect("plugin-only target exits 0", rc2, 0)
 
         # 7. Live run when a checkout is available ---------------------------
         src = os.environ.get("HERMES_AGENT_SRC")

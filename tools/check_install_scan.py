@@ -362,8 +362,13 @@ def main(argv: list[str]) -> int:
     # because for an unforeseen failure it is the only thing that says which
     # scanner call broke and where.
     try:
+        skills = (
+            [assess_skills(target / "skills", modules["tools.skills_guard"])]
+            if (target / "skills").is_dir() or target == REPO
+            else []
+        )
         results = [
-            assess_skills(target / "skills", modules["tools.skills_guard"]),
+            *skills,
             assess_plugin(
                 target,
                 modules["hermes_cli.plugins_install_scan"],
