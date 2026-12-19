@@ -70,6 +70,8 @@ INSTALL_SCAN_PIN = REPO / ".github" / "install-scan.pin"
 
 # Upstream modules to load, in dependency order. All stdlib-only.
 SCANNER_SOURCES = (
+    "tools/skills_guard_credentials.py",
+    "tools/threat_patterns.py",
     "tools/skills_guard.py",
     "hermes_cli/plugins_install_scan_context.py",
     "hermes_cli/plugins_install_scan.py",
