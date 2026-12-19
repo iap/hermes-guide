@@ -240,6 +240,10 @@ def test_unreadable_lock_is_unknown():
     finally:
         os.chmod(path, 0o644)
     assert result["status"] == "unknown", result
+    # The privacy boundary: the failure class goes in the reason (logged at
+    # WARNING), the filesystem path only in detail (explicit guide output).
+    assert result["reason"] == "update lock present but unreadable", result
+    assert result["detail"] == path, result
 
 
 def test_unreadable_git_metadata_is_unknown():
