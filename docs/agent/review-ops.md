@@ -61,6 +61,11 @@ with file:line evidence, not implemented.
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
 
+`python tools/review_state.py <PR>` computes this gate mechanically (each bot's
+head-bound state, open threads, reset estimate, next allowed action); the prose
+below is the contract it implements. Read a disagreement as a bug in one of
+them, not as a choice.
+
 Bot reviews are bound to the commit they reviewed, so triggering is idempotent
 per (bot, head): at most one trigger per bot per head, and never while a review
 on that head is pending or already completed. This gate is the only sanctioned

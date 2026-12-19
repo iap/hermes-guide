@@ -701,6 +701,12 @@ jobs:
         # work: no network, no git, no CLI.
         run: python tools/pr_metadata_labels.py --selftest
 
+      - name: Review-state classifier regression
+        # The classifier turns three bots' records into one merge decision;
+        # its parsers and fail-closed rules are behavior. Pure strings: no
+        # network, no gh, no PR.
+        run: python tools/review_state.py --selftest
+
       - name: Doc skill/check count consistency
         # Pure file reads + git ls-files (also in the hermetic tier); fast tier.
         run: python tools/test_skill_counts.py
