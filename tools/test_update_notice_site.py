@@ -91,10 +91,10 @@ def main(argv: list[str]) -> int:
             old_level = guide.logger.level
             guide.logger.setLevel(logging.INFO)
             guide.checks.run_all = lambda **kw: {
-                "mcp": {
+                "skills": {
                     "status": "informational",
-                    "reason": "many disabled servers",
-                    "detail": [f"server-{i}" for i in range(50)],
+                    "reason": "many missing skills",
+                    "detail": [f"install skill-{i}" for i in range(50)],
                 }
             }
             try:
@@ -108,8 +108,29 @@ def main(argv: list[str]) -> int:
                 failures.append(
                     f"boundary logged {len(detail_lines)} detail lines; the limit is "
                     f"{guide._BOUNDARY_DETAIL_LIMIT} plus a summary")
-            if not any("more" in r and "hermes guide mcp" in r for r in detail_lines):
+            if not any("more" in r and "hermes guide skills" in r for r in detail_lines):
                 failures.append("boundary omitted the omitted-details summary line")
+
+            # Guard 8: a boundary never logs detail from a scope that can hold
+            # user content (memory excerpts, session titles, paths).
+            records.clear()
+            guide.logger.addHandler(handler)
+            guide.logger.setLevel(logging.INFO)
+            guide.checks.run_all = lambda **kw: {
+                "memories": {
+                    "status": "informational",
+                    "reason": "1 memory note(s)",
+                    "detail": ["MEMORY.md: private note excerpt"],
+                }
+            }
+            try:
+                guide._proactive_check()
+            finally:
+                guide.checks.run_all = real_run_all
+                guide.logger.removeHandler(handler)
+                guide.logger.setLevel(old_level)
+            if any("private note" in r for r in records):
+                failures.append("boundary logged memory detail")
 
             # Guards 2-4: explicit surfaces resolve the check after results;
             # the per-process rate limit means the second surface pays nothing.

@@ -330,6 +330,9 @@ def _version_check() -> str | None:
     return None
 
 
+# Only the skills check's details are install hints: safe for a log record.
+# Other scopes carry user content (memory excerpts, session titles, paths).
+_DETAIL_LOG_SCOPES = frozenset({"skills"})
 _BOUNDARY_DETAIL_LIMIT = 10
 
 
@@ -354,7 +357,7 @@ def _proactive_check(**_kwargs):
         elif status == "informational":
             logger.info("hermes-guide [%s] note: %s", label, r.get("reason"))
             detail = r.get("detail")
-            if isinstance(detail, list):
+            if label in _DETAIL_LOG_SCOPES and isinstance(detail, list):
                 for d in detail[:_BOUNDARY_DETAIL_LIMIT]:
                     logger.info("    - %s", d)
                 omitted = len(detail) - _BOUNDARY_DETAIL_LIMIT
