@@ -209,13 +209,13 @@ PAYLOAD = {
     ],
     # A sibling importing the first as `tools.skills_guard`, which only resolves
     # if the synthetic package exists.
-    "tools/plugin_guard_context.py": [
+    "hermes_cli/plugins_install_scan_context.py": [
         "from tools.skills_guard import Finding",
         "def helper():",
         "    return Finding('from-sibling', 'low')",
     ],
-    "tools/plugin_guard.py": [
-        "from tools.plugin_guard_context import helper",
+    "hermes_cli/plugins_install_scan.py": [
+        "from hermes_cli.plugins_install_scan_context import helper",
         "from tools.skills_guard import Result",
         "PLUGIN_SCANNER_VERSION = 'plugin-guard-vLOADED'",
         "def scan_plugin(path, source=''):",
@@ -318,14 +318,14 @@ def main() -> int:
         modules = mod.load_modules(PAYLOAD)
         after = set(sys.modules)
         expect("loader leaves no upstream module behind",
-               sorted(n for n in after - before if n.startswith("tools")), [])
+               sorted(n for n in after - before if n.split(".")[0] in ("tools", "hermes_cli")), [])
         expect("loader returns the modules", sorted(modules),
-               ["tools.plugin_guard", "tools.plugin_guard_context", "tools.skills_guard"])
+               ["hermes_cli.plugins_install_scan", "hermes_cli.plugins_install_scan_context", "tools.skills_guard"])
         loaded = modules["tools.skills_guard"]
         expect("dataclass fields survive", loaded.scan_skill(Path("x")).findings[0].line, 0)
         expect("defaults survive", loaded.scan_skill(Path("x")).findings[0].file, "x")
         expect("sibling import resolved",
-               modules["tools.plugin_guard"].scan_plugin(Path("x")).findings[0].pattern_id,
+               modules["hermes_cli.plugins_install_scan"].scan_plugin(Path("x")).findings[0].pattern_id,
                "from-sibling")
 
         # Loading must not create anything on disk: the check is read-only.
@@ -352,8 +352,9 @@ def main() -> int:
                    getattr(sys.modules.get("tools.skills_guard"), "marker", None),
                    "original-child")
         finally:
-            for name in ("tools", "tools.skills_guard", "tools.plugin_guard",
-                         "tools.plugin_guard_context"):
+            for name in ("tools", "tools.skills_guard", "hermes_cli",
+                         "hermes_cli.plugins_install_scan",
+                         "hermes_cli.plugins_install_scan_context"):
                 sys.modules.pop(name, None)
 
         # 4c. An unforeseen failure must keep its traceback: for an upstream API
@@ -403,11 +404,23 @@ def main() -> int:
             sys.modules["check_citation_integrity"] = fake
             mod.INSTALL_SCAN_PIN = pin
             mod.load_modules = lambda _sources: {
-                "tools.skills_guard": object(), "tools.plugin_guard": object()}
-            mod.assess_skills = lambda _skills, _scanner: (0, [])
-            mod.assess_plugin = lambda _repo, _guard: (0, [])
+                "tools.skills_guard": object(), "hermes_cli.plugins_install_scan": object()}
+            seen_targets: list[object] = []
+
+            def _fake_skills(skills, _scanner):
+                seen_targets.append(skills)
+                return 0, []
+
+            def _fake_plugin(repo, _guard, source=""):
+                seen_targets.append(repo)
+                return 0, []
+
+            mod.assess_skills = _fake_skills
+            mod.assess_plugin = _fake_plugin
             try:
-                rc = mod.main(["check_install_scan.py", "--src", str(src)])
+                rc = mod.main(
+                    ["check_install_scan.py", "--src", str(src), "--target", td]
+                )
             finally:
                 (mod.INSTALL_SCAN_PIN, mod.load_modules, mod.assess_skills,
                  mod.assess_plugin, mod.SCANNER_SOURCES) = saved
@@ -417,6 +430,8 @@ def main() -> int:
                     sys.modules["check_citation_integrity"] = saved_module
             expect("main uses the scanner pin", set(seen), {"a" * 40})
             expect("main ignores the citation baseline", "b" * 40 in seen, False)
+            expect("main scans the requested target", seen_targets,
+                   [Path(td).resolve() / "skills", Path(td).resolve()])
             expect("main exits 0 with fake scanners", rc, 0)
 
         # 7. Live run when a checkout is available ---------------------------
