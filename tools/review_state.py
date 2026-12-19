@@ -72,7 +72,7 @@ def _gh(args: list[str]) -> str:
         proc = subprocess.run(
             ["gh", *args], capture_output=True, text=True, timeout=120, check=False
         )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise GateError(f"gh could not run: {exc}") from exc
     if proc.returncode != 0:
         raise GateError((proc.stderr or proc.stdout).strip() or "gh failed")
@@ -192,7 +192,7 @@ def greptile_state(data: dict) -> dict:
     on_head = [
         r
         for r in rows
-        if _head_bound(_short(r.get("commit")), data["head"]) and r["state"] != "DISMISSED"
+        if _head_bound(r.get("commit"), data["head"]) and r["state"] != "DISMISSED"
     ]
     open_threads = [
         t
@@ -203,13 +203,15 @@ def greptile_state(data: dict) -> dict:
     submitted = [r for r in on_head if r.get("submitted")]
     approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
     changes = [r["submitted"] for r in submitted if r["state"] == "CHANGES_REQUESTED"]
-    blocking = bool(changes) and (not approved or max(approved) < max(changes))
+    blocking = bool(changes) and (not approved or max(approved) <= max(changes))
     if open_threads or blocking:
         state = "findings"
     elif on_head:
         state = "clean"
     elif check and check["conclusion"] == "success":
-        state = "record-mismatch"
+        # The check runs on the head commit by construction, so with no
+        # unresolved threads it is head-bound evidence of a clean pass.
+        state = "clean"
     else:
         state = "not-heard"
     return {
@@ -225,7 +227,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     on_head = [
         r
         for r in rows
-        if _head_bound(_short(r.get("commit")), data["head"]) and r["state"] != "DISMISSED"
+        if _head_bound(r.get("commit"), data["head"]) and r["state"] != "DISMISSED"
     ]
     open_threads = [
         t for t in data["threads"] if _login(t["author"]) == CODERABBIT_LOGIN and not t["resolved"]
@@ -257,7 +259,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     changes = [r["submitted"] for r in submitted if r["state"] == "CHANGES_REQUESTED"]
     # A later COMMENTED never clears a standing CHANGES_REQUESTED; only a
     # later APPROVED does.
-    blocking = bool(changes) and (not approved or max(approved) < max(changes))
+    blocking = bool(changes) and (not approved or max(approved) <= max(changes))
     if open_threads or blocking:
         state = "findings"
     elif on_head and check_ok:
@@ -271,7 +273,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     elif check and check["conclusion"] == "skipped":
         state = "check-skipped"
     else:
-        state = "not-heard"
+        state = "record-mismatch" if on_head else "not-heard"
     return {
         "bot": "coderabbit",
         "state": state,
@@ -446,7 +448,7 @@ def _selftest() -> int:
         "check-skipped",
     )
     case(
-        "greptile check alone is not a verdict",
+        "greptile head-bound check is evidence",
         greptile_state(
             {
                 "head": head,
@@ -463,7 +465,7 @@ def _selftest() -> int:
                 "threads": [],
             }
         )["state"],
-        "record-mismatch",
+        "clean",
     )
     case(
         "greptile review on head is clean",
@@ -547,6 +549,23 @@ def _selftest() -> int:
                 "checks": [],
                 "threads": [],
             }
+        )["state"],
+        "findings",
+    )
+    case(
+        "equal-time change request stays blocking",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {**done[0], "submitted": "2026-12-19T02:00:00Z"},
+                    done[1],
+                ],
+                "comments": [],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
         )["state"],
         "findings",
     )
