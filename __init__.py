@@ -350,6 +350,10 @@ def _proactive_check(**_kwargs):
             logger.warning("    -> load %s; confirm with `hermes guide %s`", skill, label)
         elif status == "informational":
             logger.info("hermes-guide [%s] note: %s", label, r.get("reason"))
+            detail = r.get("detail")
+            if isinstance(detail, list):
+                for d in detail:
+                    logger.info("    - %s", d)
             logger.info("    -> load %s; confirm with `hermes guide %s`", skill, label)
         elif status == "unknown":
             # Unknown is not healthy: the check determined nothing (home
