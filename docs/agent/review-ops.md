@@ -270,7 +270,7 @@ never re-posted. It is the shared record across sessions and hosts. One row per
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 486de76 | coderabbit | - | 1 | 12-19 01:31Z | 01:31Z rate-limited(45m) | 12-19 02:18Z | - | - | rate-limited |
 | 486de76 | coderabbit | - | 2 | 12-19 02:18Z | 02:18Z rate-limited(50m) | 12-19 03:10Z | - | - | rate-limited |
-| ada47fa | coderabbit | - | 1 | 12-12 19:57Z | - (check skipped 19:56Z) | - | - | - | no-response |
+| ada47fa | coderabbit | - | 1 | 12-12 19:57Z | 19:56Z check-skipped | - | - | - | check-skipped |
 ```
 
 - `bound` is the head the bot's own record names (Qodo's summary line,
@@ -288,7 +288,8 @@ never re-posted. It is the shared record across sessions and hosts. One row per
 - A `skipped` check is "not queued" and is recorded as `check-skipped`, never
   as a verdict.
 - The pre-merge cross-check requires a `clean` row for the current head from
-  each of Qodo, Greptile and CodeRabbit.
+  each of Qodo, Greptile and CodeRabbit, or an `authorized-gap` row whose
+  missing fact matches the maintainer authorization recorded in the PR summary.
 
 ## CodeRabbit configuration
 
