@@ -306,21 +306,23 @@ tracked file for project changes, and inspect the resolved configuration when
 the observed behavior differs. See CodeRabbit's
 [configuration precedence](https://docs.coderabbit.ai/configuration/configuration-inheritance).
 
-Qodo remains the automatic primary reviewer. After its findings are addressed,
-a CODEOWNER may request `@coderabbitai review` (incremental) - optional on
-work-in-progress heads, required for a head that will be merged. After fixes, request it again for new changes only; never post
+Qodo and Greptile are the automatic reviewers. After their findings are
+addressed, a CODEOWNER may request `@coderabbitai review` (incremental) -
+optional on work-in-progress heads, required for a head that will be merged.
+After fixes, request it again for new changes only; never post
 `@coderabbitai full review`, which re-reviews the entire PR and creates
-duplicate findings. Automatic and automatic incremental reviews are disabled,
-so a push alone does not request another pass. The reason is reviewer hygiene,
-not a broken integration: two reviewers running the same pass would re-report
-the same findings (duplicate comments) and can contradict each other with
-different verdicts on the same diff (bot-vs-bot conflict). One reviewer runs
-automatically; the second runs on request, once the first is clean, and reviews
-only the diff since. This rationale does not assert that Qodo has covered every
-head — the asymmetric head-binding rule keeps CodeRabbit as the per-head gate
-while Qodo auto-reviews each head (manual `/agentic_review` only when Qodo has
-never reviewed the PR). Mention `@coderabbitai`
-for follow-up chat. See the [command reference](https://docs.coderabbit.ai/reference/review-commands).
+duplicate findings. CodeRabbit's automatic and automatic incremental reviews
+are disabled, so a push alone does not request another pass. The reason is
+reviewer hygiene, not a broken integration: a third reviewer running the same
+pass would re-report the same findings (duplicate comments) and can contradict
+the others with different verdicts on the same diff (bot-vs-bot conflict). The
+two automatic reviewers run each head; CodeRabbit runs on request, once they
+are clean, and reviews only the diff since. This rationale does not assert that
+the automatic reviewers have covered every head - the asymmetric head-binding
+rule keeps CodeRabbit as the per-head gate while Qodo and Greptile auto-review
+each head (manual `/agentic_review` only when Qodo has never reviewed the PR).
+Mention `@coderabbitai` for follow-up chat. See the
+[command reference](https://docs.coderabbit.ai/reference/review-commands).
 
 A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no

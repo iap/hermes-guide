@@ -36,7 +36,7 @@ tracked top-level path and every `.github/` file.
 | `.github/workflows/upstream-drift.yml` | Weekly watch; opens an issue when Hermes changes a watched file or drift-prone fact |
 | `.github/workflows/validate-claim.yml` | Re-runs the hermetic gates and machine-checks the PR's validation table |
 | `.github/workflows/label-prs.yml`, `label-pr-metadata.yml`, `labels-bootstrap.yml` | Auto-labelling (paths, then PR body); bootstrap creates the `assist:*` palette |
-| `.github/workflows/release.yml` | Release on tag; compares the tag against `plugin.yaml` |
+| `.github/workflows/release.yml` | Release on an annotated tag: the tag must match `plugin.yaml`, be GitHub-verified, name a commit on master, have a changelog section, then publish |
 | `.github/workflows/dogfood.yml` | Manual off-host release dogfood: installs Hermes at a pinned tag, installs the candidate plugin, runs every guide scope, and writes the report to the job summary |
 | `.github/upstream-drift.baseline` | The pinned upstream revision that file/symbol citations resolve against |
 | `.github/labeler.yml` | Path-based area labels (skills, plugin, testing, ci, drift, tooling, documentation); body-based labels live in `label-pr-metadata.yml` |
