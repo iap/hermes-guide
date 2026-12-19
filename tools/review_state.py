@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Report the bot-review state of a pull request, read-only.
+
+Answers one question per bot - has it reviewed *this* head, and with what
+verdict - and one for the PR: may the next CodeRabbit review be requested?
+The rules it encodes are in docs/agent/review-ops.md (head binding, merge stop
+rule, trigger etiquette, follow-up rounds).
+
+Usage::
+
+    python tools/review_state.py 550
+    python tools/review_state.py 550 --json
+    python tools/review_state.py --selftest
+
+Exit codes: 0 every bot is head-bound and clean and no thread is open;
+1 an action or a block remains; 2 the state could not be read.
+
+It only runs read-only `gh` commands. It never posts, triggers, or merges.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+QODO_LOGIN = "qodo-code-review"
+GREPTILE_LOGIN = "greptile-apps"
+CODERABBIT_LOGIN = "coderabbitai"
+
+QODO_HEAD_RE = re.compile(r"review updated until commit\s*(?:<a[^>]*>)?([0-9a-f]{7,40})", re.I)
+CR_UP_TO_RE = re.compile(r"up to `?([0-9a-f]{4,40})`?", re.I)
+RATE_RE = re.compile(
+    r"(?:next included review (?:will be )?available in|next included review in)"
+    r"\s+(\d+)\s+(minutes?|hours?)",
+    re.I,
+)
+TRIGGER_RE = re.compile(r"^(@coderabbitai (?:full )?review|/agentic_review)(?:\s|$)")
+NOOP_RE = re.compile(
+    r"review (?:was )?skipped|rate.?limit|no (?:reviewable )?files", re.I
+)
+
+THREADS_QUERY = """
+query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved
+          isOutdated
+          path
+          line
+          comments(first: 1) { nodes { author { login } body } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+class GateError(RuntimeError):
+    """The state could not be read."""
+
+
+def _gh(args: list[str]) -> str:
+    try:
+        proc = subprocess.run(
+            ["gh", *args], capture_output=True, text=True, timeout=120, check=False
+        )
+    except OSError as exc:
+        raise GateError(f"gh could not run: {exc}") from exc
+    if proc.returncode != 0:
+        raise GateError((proc.stderr or proc.stdout).strip() or "gh failed")
+    return proc.stdout
+
+
+def _json_lines(path: str, jq: str) -> list[dict]:
+    out = _gh(["api", path, "--paginate", "--jq", jq])
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def _repo(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    return _gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
+
+
+def fetch(pr: int, repo: str) -> dict:
+    base = f"repos/{repo}"
+    head = json.loads(_gh(["pr", "view", str(pr), "--repo", repo, "--json", "headRefOid"]))[
+        "headRefOid"
+    ]
+    owner, name = repo.split("/", 1)
+    threads_out = _gh(
+        [
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            f"query={THREADS_QUERY}",
+            "-F",
+            f"owner={owner}",
+            "-F",
+            f"repo={name}",
+            "-F",
+            f"pr={pr}",
+            "--jq",
+            ".data.repository.pullRequest.reviewThreads.nodes[]"
+            " | {resolved: .isResolved, outdated: .isOutdated, path, line,"
+            " author: .comments.nodes[0].author.login}",
+        ]
+    )
+    return {
+        "head": head,
+        "reviews": _json_lines(
+            f"{base}/pulls/{pr}/reviews",
+            ".[] | {user: .user.login, state, commit: .commit_id, submitted: .submitted_at, body}",
+        ),
+        "comments": _json_lines(
+            f"{base}/issues/{pr}/comments",
+            ".[] | {user: .user.login, created: .created_at, updated: .updated_at, body}",
+        ),
+        "checks": _json_lines(
+            f"{base}/commits/{head}/check-runs",
+            ".check_runs[] | {name, app: .app.slug, status, conclusion,"
+            " started: .started_at, completed: .completed_at, summary: .output.summary}",
+        ),
+        "status": json.loads(
+            _gh([ "api", f"{base}/commits/{head}/status", "--jq", "{state, contexts: [.statuses[] | .context]}"])
+        ),
+        "threads": [json.loads(line) for line in threads_out.splitlines() if line.strip()],
+        "head_commit": _gh(
+            ["api", f"{base}/commits/{head}", "--jq", ".commit.committer.date"]
+        ).strip(),
+    }
+
+
+def _ts(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _login(user: str | None) -> str:
+    """Bot logins carry a `[bot]` suffix on the REST surface but not GraphQL."""
+    return (user or "").removesuffix("[bot]")
+
+
+def _short(sha: str | None) -> str:
+    return (sha or "")[:8]
+
+
+def _head_bound(bound: str | None, head: str) -> bool:
+    return bool(bound) and head.startswith(bound)
+
+
+def _latest_check(checks: list[dict], name: str) -> dict | None:
+    runs = [c for c in checks if c["name"] == name and c.get("started")]
+    return max(runs, key=lambda c: c["started"]) if runs else None
+
+
+def qodo_state(data: dict) -> dict:
+    comments = [c for c in data["comments"] if _login(c["user"]) == QODO_LOGIN]
+    if not comments:
+        return {"bot": "qodo", "state": "not-heard", "bound": None, "open": 0}
+    latest = max(comments, key=lambda c: c["updated"])
+    heads = QODO_HEAD_RE.findall(latest["body"] or "")
+    bound = heads[-1] if heads else None
+    open_titles: set[str] = set()
+    for block in re.split(r"(?=<summary>)", latest["body"] or ""):
+        title = re.match(r"<summary>\s*\d+\.\s+(.*?)(?:</summary>|$)", block)
+        if not title:
+            continue
+        if "✓ Resolved" in block[:300]:
+            continue
+        open_titles.add(re.sub(r"\s+", " ", title.group(1)).strip())
+    state = "clean" if _head_bound(bound, data["head"]) and not open_titles else (
+        "findings" if _head_bound(bound, data["head"]) else "stale"
+    )
+    return {"bot": "qodo", "state": state, "bound": bound, "open": len(open_titles)}
+
+
+def greptile_state(data: dict) -> dict:
+    rows = [r for r in data["reviews"] if _login(r["user"]) == GREPTILE_LOGIN]
+    on_head = [
+        r
+        for r in rows
+        if _head_bound(_short(r.get("commit")), data["head"]) and r["state"] != "DISMISSED"
+    ]
+    open_threads = [
+        t
+        for t in data["threads"]
+        if _login(t["author"]) == GREPTILE_LOGIN and not t["resolved"]
+    ]
+    check = _latest_check(data["checks"], "Greptile Review")
+    if open_threads:
+        state = "findings"
+    elif on_head:
+        state = "clean"
+    elif check and check["conclusion"] == "success":
+        state = "record-mismatch"
+    else:
+        state = "not-heard"
+    return {
+        "bot": "greptile",
+        "state": state,
+        "bound": _short(on_head[-1]["commit"]) if on_head else None,
+        "open": len(open_threads),
+    }
+
+
+def coderabbit_state(data: dict, now: datetime) -> dict:
+    rows = [r for r in data["reviews"] if _login(r["user"]) == CODERABBIT_LOGIN]
+    on_head = [
+        r
+        for r in rows
+        if _head_bound(_short(r.get("commit")), data["head"]) and r["state"] != "DISMISSED"
+    ]
+    open_threads = [
+        t for t in data["threads"] if _login(t["author"]) == CODERABBIT_LOGIN and not t["resolved"]
+    ]
+    check = _latest_check(data["checks"], "CodeRabbit")
+    comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
+    latest = max(comments, key=lambda c: c["updated"]) if comments else None
+    up_to = None
+    reset = None
+    if latest:
+        ups = CR_UP_TO_RE.findall(latest["body"] or "")
+        up_to = ups[-1] if ups else None
+        rate = RATE_RE.search(latest["body"] or "")
+        if rate:
+            amount = int(rate.group(1))
+            unit = rate.group(2).lower()
+            stamp = datetime.fromisoformat(latest["updated"].replace("Z", "+00:00"))
+            reset = stamp + timedelta(
+                minutes=amount, seconds=120
+            ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
+    check_ok = bool(
+        check
+        and check["conclusion"] == "success"
+        and not NOOP_RE.search(check.get("summary") or "")
+    )
+    pending = bool(check and check["status"] in {"queued", "in_progress"})
+    if open_threads:
+        state = "findings"
+    elif on_head and any(r["state"] in {"APPROVED", "COMMENTED"} for r in on_head):
+        state = "clean"
+    elif on_head and any(r["state"] == "CHANGES_REQUESTED" for r in on_head):
+        state = "findings"
+    elif check_ok and _head_bound(up_to, data["head"]):
+        state = "clean"
+    elif reset and now < reset:
+        state = "rate-limited"
+    elif pending:
+        state = "pending"
+    elif check and check["conclusion"] == "skipped":
+        state = "check-skipped"
+    else:
+        state = "not-heard"
+    return {
+        "bot": "coderabbit",
+        "state": state,
+        "bound": _short(on_head[-1]["commit"]) if on_head else up_to,
+        "open": len(open_threads),
+        "reset": reset.isoformat().replace("+00:00", "Z") if reset else None,
+    }
+
+
+def next_action(states: list[dict], trigger_on_head: bool) -> str:
+    by = {s["bot"]: s for s in states}
+    auto_open = by["qodo"]["open"] + by["greptile"]["open"]
+    if auto_open:
+        return "TRIAGE_AUTO_FINDINGS"
+    cr = by["coderabbit"]
+    if cr["state"] == "clean":
+        return "MERGE_IF_AUTHORIZED"
+    if cr["state"] == "rate-limited":
+        return f"WAIT_UNTIL {cr['reset']}"
+    if cr["state"] in {"pending", "findings"}:
+        return "WAIT_CODERABBIT"
+    if trigger_on_head:
+        return "WAIT_CODERABBIT"
+    return "TRIGGER_CODERABBIT_ONCE"
+
+
+def evaluate(data: dict, now: datetime) -> dict:
+    head = data["head"]
+    states = [qodo_state(data), greptile_state(data), coderabbit_state(data, now)]
+    checks_started = [_ts(c["started"]) for c in data["checks"] if c.get("started")]
+    boundary_candidates = [t for t in [ _ts(data.get("head_commit")), *checks_started ] if t]
+    # Earlier of the commit date and the first check-run; empty means fail closed.
+    boundary = min(boundary_candidates) if boundary_candidates else None
+    triggers = [c for c in data["comments"] if TRIGGER_RE.match(c["body"] or "")]
+    trigger_on_head = any(
+        boundary is None or (_ts(c["created"]) or now) >= boundary for c in triggers
+    )
+    open_threads = [t for t in data["threads"] if not t["resolved"]]
+    required = data["status"]
+    gate_ok = required["state"] == "success" and "gate" in required["contexts"]
+    codeql = _latest_check(data["checks"], "CodeQL")
+    ci_ok = gate_ok and bool(codeql and codeql["conclusion"] == "success")
+    action = next_action(states, trigger_on_head)
+    ready = (
+        all(s["state"] == "clean" for s in states)
+        and not open_threads
+        and ci_ok
+    )
+    return {
+        "head": head,
+        "states": states,
+        "open_threads": [
+            {"path": t["path"], "line": t["line"], "author": t["author"]} for t in open_threads
+        ],
+        "ci_ok": ci_ok,
+        "trigger_on_head": trigger_on_head,
+        "action": "MERGE_IF_AUTHORIZED" if ready else action,
+        "ready": ready,
+    }
+
+
+def _selftest() -> int:
+    head = "0123456789abcdef0123456789abcdef01234567"
+    failures: list[str] = []
+
+    def case(name: str, got, want) -> None:
+        if got != want:
+            failures.append(f"{name}: got {got!r}, want {want!r}")
+
+    case(
+        "qodo head",
+        QODO_HEAD_RE.findall(
+            'Review updated until commit <a href="https://github.com/o/r/commit/abc1234">abc1234</a>'
+        )[-1],
+        "abc1234",
+    )
+    case("qodo head bound", _head_bound("0123456", head), True)
+    case("qodo head stale", _head_bound("fffffff", head), False)
+    rate = RATE_RE.search("**Next included review available in 45 minutes.**")
+    case("rate limit", rate.group(1) if rate else None, "45")
+    rate_h = RATE_RE.search("Your next included review will be available in 2 hours.")
+    case("rate limit hours", rate_h.group(2) if rate_h else None, "hours")
+    case("trigger", bool(TRIGGER_RE.match("@coderabbitai review")), True)
+    case("trigger prose", bool(TRIGGER_RE.match("please @coderabbitai review this")), False)
+    case("noop", bool(NOOP_RE.search("Automatic reviews are disabled; review skipped")), True)
+    case(
+        "up to",
+        CR_UP_TO_RE.findall("Review finished up to `0123456`")[-1],
+        "0123456",
+    )
+    now = datetime(2026, 12, 19, 2, 0, tzinfo=timezone.utc)
+    cr = coderabbit_state(
+        {
+            "head": head,
+            "reviews": [],
+            "comments": [
+                {
+                    "user": CODERABBIT_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:31:25Z",
+                    "body": "**Next included review available in 45 minutes.**",
+                }
+            ],
+            "checks": [],
+            "threads": [],
+        },
+        now,
+    )
+    case("rate-limited state", cr["state"], "rate-limited")
+    case("reset arithmetic", cr["reset"], "2026-12-19T02:18:25Z")
+    cr_after = coderabbit_state(
+        {
+            "head": head,
+            "reviews": [],
+            "comments": [
+                {
+                    "user": CODERABBIT_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:31:25Z",
+                    "body": "**Next included review available in 45 minutes.**",
+                }
+            ],
+            "checks": [],
+            "threads": [],
+        },
+        datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc),
+    )
+    case("reset passed falls back", cr_after["state"], "not-heard")
+    case(
+        "skipped is not clean",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "status": "completed",
+                        "conclusion": "skipped",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-skipped",
+    )
+    case(
+        "greptile check alone is not a verdict",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [],
+                "checks": [
+                    {
+                        "name": "Greptile Review",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            }
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "greptile review on head is clean",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": GREPTILE_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:00:00Z",
+                        "body": "",
+                    }
+                ],
+                "checks": [],
+                "threads": [],
+            }
+        )["state"],
+        "clean",
+    )
+    case(
+        "dismissed is not a record",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": GREPTILE_LOGIN,
+                        "state": "DISMISSED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:00:00Z",
+                        "body": "",
+                    }
+                ],
+                "checks": [],
+                "threads": [],
+            }
+        )["state"],
+        "not-heard",
+    )
+    for f in failures:
+        print("FAIL:", f)
+    if not failures:
+        print(f"OK: review_state selftest ({16 - len(failures)}/16 cases)")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pr", nargs="?", type=int)
+    parser.add_argument("--repo")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--now", help="ISO-8601 clock for rate-limit decisions (testing)")
+    parser.add_argument("--selftest", action="store_true")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return _selftest()
+    if args.pr is None:
+        parser.error("PR number is required unless --selftest")
+    now = (
+        datetime.fromisoformat(args.now.replace("Z", "+00:00"))
+        if args.now
+        else datetime.now(timezone.utc)
+    )
+    try:
+        data = fetch(args.pr, _repo(args.repo))
+        result = evaluate(data, now)
+    except (GateError, json.JSONDecodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"PR head: {_short(result['head'])}")
+        for s in result["states"]:
+            extra = f" reset={s['reset']}" if s.get("reset") else ""
+            print(
+                f"  {s['bot']:<10} {s['state']:<15} bound={s['bound'] or '-':<8}"
+                f" open={s['open']}{extra}"
+            )
+        print(f"  ci: {'green' if result['ci_ok'] else 'not green'}")
+        print(f"  open threads: {len(result['open_threads'])}")
+        print(f"  next action: {result['action']}")
+    return 0 if result["ready"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
