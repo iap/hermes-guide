@@ -96,7 +96,7 @@ CI adds `tools/test_*.py`, citation integrity, install-scan parity, mypy, and ba
 | Finding IDs are public API: add `FINDING_IDS` entries, never rename; `docs/findings.md` is generated | `test_finding_ids.py`, `render_docs.py` |
 | `hermes guide --json` is one stdout document; no update notice; `/hermes-doctor` stays text | [deep-ops.md](docs/agent/deep-ops.md#the-hermes-guide---json-document-phase-4-contract) |
 | Hooks default to in-process `check_hooks_readonly()` (executes nothing); `--deep` runs `hermes hooks doctor`, which executes approved hooks once; `--fast` wins when both are given | [deep-ops.md](docs/agent/deep-ops.md#read-only-always) |
-| Review threads: enumerate `reviewThreads`, reply with evidence, then resolve; `isOutdated` is not a fix | [review-ops.md](docs/agent/review-ops.md#reviewer-bot-threads) |
+| Review threads: enumerate `reviewThreads`, reply with evidence, then let the bot resolve (never resolve one yourself); `isOutdated` is not a fix | [review-ops.md](docs/agent/review-ops.md#reviewer-bot-threads) |
 | Reviewer order: Qodo auto-reviews (never re-triggered per head); CodeRabbit on request by a CODEOWNER — `@coderabbitai review` (incremental), optional on WIP heads but required on the head being merged, then per head until clean | [review-ops.md](docs/agent/review-ops.md#review-sequence) |
 | Tone / no emoji / no filler | [CONTRIBUTING.md#tone](CONTRIBUTING.md#tone), `check_doc_style.py` |
 
@@ -139,7 +139,10 @@ host in the PR Environment block.
 > [!NOTE]
 > **An untracked `skills/<name>/` fails the pre-commit hook.** The gates read the
 > working tree, so a new skill directory that is not yet staged breaks the count
-> and routing gates on every commit. `git add` or `git stash` it first.
+> and routing gates on every commit. Staging does not fix that: add the
+> README-table, issue-template and routing entries (and extend
+> `render_docs._WORDS` past thirty-two for a thirty-third skill), or
+> stash/remove the directory.
 
 > [!TIP]
 > **Hermes configuration is YAML**, never JSON. And every diagnosis should end in a
@@ -162,13 +165,16 @@ release-related change (the authoritative, always-current source is
    `SKILL.md` version is a bug, not a release note.
    The version-bump PR also runs the release guard
    (`python tools/check_no_active_release.py --version <proposed>`), which
-   **refuses the bump** while a release is active (latest tag created within
-   `--window-hours`, default 48h) or when the proposed version is already a git
+   **refuses the bump** while a release is active (newest tag within
+   `--window-hours`, default 48h, and not confirmed published - a tag whose
+   `gh release view` shows a published release permits the bump even inside the
+   window) or when the proposed version is already a git
    tag (a redundant release). A `CHANGELOG.md` section for the new version is
    required by design and is not a refusal signal.
-2. **Bump the version in all five sites** (`plugin.yaml`, `__init__.py`,
-   `SECURITY.md` policy sentence + supported table, `pyproject.toml`), with the
-   bump **uncommitted**.
+2. **Bump `plugin.yaml`, then sync the four derived sites** with `python
+   tools/sync_version.py --write` (`__init__.py`, the `SECURITY.md` policy
+   sentence + supported table, `pyproject.toml`; the consistency guard proves
+   all five agree), with the bump **uncommitted**.
 3. **Generate the section** in the same checkout: `python tools/gen_changelog.py
    --upcoming`. Requires `git fetch --tags` — the tag half of the check is
    invisible without tags.
@@ -211,16 +217,20 @@ reference material lives in docs/agent/deep-ops.md.
 
 ## Dual-environment verification
 
-This repo is maintained from Windows + NixOS WSL in parallel. Both targets must
-be verified independently:
+This repo is maintained from several hosts in parallel - native Windows, POSIX
+(macOS/Linux), and WSL, which is its own class (see
+[deep-ops.md](docs/agent/deep-ops.md#multi-environment-maintenance)). Verify
+every target a claim depends on independently:
 
 - **Windows** — standard installer (`curl | bash`), Tier 1 (supported).
 - **NixOS WSL** — standard installer in WSL, Tier 1 (supported). Nix bundle is
   Tier 2 (best-effort), immutable, uses `uv2nix` for build-time only.
+- **POSIX (macOS/Linux)** — standard installer; the macOS Intel host runs the
+  plugin locally and the Ubuntu legs run in CI.
 
-Verify any cross-platform skill on BOTH environments. Document the verifying
-host in the PR Environment block. NixOS WSL standard install is mutable: the
-plugin is at `~/.hermes/plugins/<name>/` (NOT `/nix/store/`).
+Verify any cross-platform skill on every host class it claims. Document the
+verifying host in the PR Environment block. NixOS WSL standard install is
+mutable: the plugin is at `~/.hermes/plugins/<name>/` (NOT `/nix/store/`).
 
 ## Platform ownership and OS labels
 

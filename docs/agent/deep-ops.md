@@ -15,7 +15,7 @@ Learn these from the guard, not from memory — each one names its own script.
 |---|---|---|
 | Hermes CLI | upstream `hermes …` | Whatever Hermes prints. Parse it inside a check; never rebrand or rewrite a Hermes message as ours |
 | Plugin UX | `__init__.py` + `checks.py` | Check **envelopes** (`status` / `reason` / `detail`, plus `id` / `impact` / `fix` on broken and unknown); `+/x/~/?` marks; `hermes guide` exits `0` healthy, `1` broken/unknown, `2` bad scope |
-| Repo harness | `tools/` (`tests/` for the scanner-hygiene guard only) | Machine output — `OK:` / `FAIL` / `error:`, success on stdout, failures on stderr, non-zero exit. `--selftest` / `--warn` stay harness-only |
+| Repo harness | `tools/` (`tests/` for the scanner-hygiene guard and the pytest bridge) | Machine output — `OK:` / `FAIL` / `error:`, success on stdout, failures on stderr, non-zero exit. `--selftest` / `--warn` stay harness-only |
 
 - **Broken and unknown findings carry `id` / `impact` / `fix`.** `id` is a
   `SCREAMING_SNAKE` key in `checks.FINDING_IDS`; `impact` is what the user
@@ -107,7 +107,16 @@ sub-categories — so audit the list by hand before each release (CONTRIBUTING.m
 - File/symbol citations (a repository path followed by `::` and a symbol, or by
   a line number) must resolve against the revision in
   `.github/upstream-drift.baseline`
-  (`check_citation_integrity.py --src <checkout>`).
+  (`check_citation_integrity.py --src <checkout>`). The cited symbols live in the
+  Hermes tree, so fetch the pinned baseline commit into that checkout before
+  running the check — `git -C "<checkout>" fetch --depth 1 origin "$pin"`, where
+  `$pin` is the revision read from `.github/upstream-drift.baseline`
+  (utf-8-sig decoded, stripped) — then run `check_citation_integrity.py --src <checkout>`
+  with the script's default revision (the baseline file). This fetch-before-check
+  ordering matches reusable-ci.yml. To re-pin after an upstream release, run
+  `check_upstream_drift.py` and follow its instruction: edit
+  `.github/upstream-drift.baseline` to the reported upstream head, then re-run
+  the citation check and the hermetic gates.
 - Every skill must still be *installable* under the upstream scanner at the
   revision pinned in `.github/install-scan.pin`, at community trust
   (`check_install_scan.py --src <checkout>`). That pin is deliberately separate
@@ -163,6 +172,8 @@ Most `check_*.py` scripts are static linters that read files or parse AST — th
 ### Authority
 
 CI (`reusable-ci.yml`, ubuntu+windows × Python 3.11/3.12) is authoritative. The pre-commit hook (`.pre-commit-config.yaml`) and `check_gates.py` run the hermetic subset locally so mistakes fail at commit time rather than in CI. `validate-claim.yml` independently re-runs the hermetic tier against PR heads to verify self-reported pass claims. If a test needs network or a live Hermes install, it runs only in CI — declare it skipped in your PR validation table rather than leaving it blank. Degraded host (e.g. `hermes plugins doctor . --ci` times out): `check_gates.py` + `py_compile` suffice locally; record doctor as `not run` with the cause in Notes. The authoritative gate list is `python tools/check_gates.py --list` plus `reusable-ci.yml` — prose summaries elsewhere may lag it.
+
+Repository Actions policies (Settings → Actions → Policies) can block a workflow before any job starts: a run with `startup_failure` and no jobs usually means the actor is not allowed or the event is restricted (`pull_request_target` is blocked by default on public repositories). `label-prs` and `label-pr-metadata` trigger on `pull_request_target` so the run gets a write token and reads the workflow and labeler config from the base branch; a fork PR therefore cannot change what labels it, and neither workflow checks out or executes PR code (the metadata parser runs from the base commit). The repository policy must allow that event for these two workflows.
 
 ### Local interpreter
 

@@ -159,6 +159,10 @@ PLUGIN_SUBCATEGORY_DIRS = (
     # scan it as a backend manifest, so the guide must keep seeing
     # `delegation/default` in the fallback path.)
     "config_backends",
+    # secret_store: a provider loader (`plugins/secret_store/__init__.py`),
+    # not a plugin -- no plugin.yaml, providers are selected by name rather
+    # than plugins.enabled. Added upstream after the previous baseline.
+    "secret_store",
 )
 
 # Filesystem names owned by the Hermes layout (rename upstream -> edit here).
