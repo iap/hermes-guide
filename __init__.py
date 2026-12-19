@@ -348,11 +348,9 @@ def _proactive_check(**_kwargs):
         status = r.get("status")
         skill = checks.constants.SKILL_FOR_SCOPE.get(label, "diagnosing-triage")
         if status == "broken":
+            # Details can carry paths or memory text; the explicit guide
+            # command prints them on request.
             logger.warning("hermes-guide [%s] broken: %s", label, r.get("reason"))
-            detail = r.get("detail")
-            if isinstance(detail, list):
-                for d in detail:
-                    logger.warning("    - %s", d)
             logger.warning("    -> load %s; confirm with `hermes guide %s`", skill, label)
         elif status == "informational":
             logger.info("hermes-guide [%s] note: %s", label, r.get("reason"))
