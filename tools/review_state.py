@@ -200,7 +200,10 @@ def greptile_state(data: dict) -> dict:
         if _login(t["author"]) == GREPTILE_LOGIN and not t["resolved"]
     ]
     check = _latest_check(data["checks"], "Greptile Review")
-    blocking = any(r["state"] == "CHANGES_REQUESTED" for r in on_head)
+    submitted = [r for r in on_head if r.get("submitted")]
+    approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
+    changes = [r["submitted"] for r in submitted if r["state"] == "CHANGES_REQUESTED"]
+    blocking = bool(changes) and (not approved or max(approved) < max(changes))
     if open_threads or blocking:
         state = "findings"
     elif on_head:
@@ -574,6 +577,34 @@ def _selftest() -> int:
             now,
         )["state"],
         "record-mismatch",
+    )
+
+    case(
+        "later greptile approval clears block",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": GREPTILE_LOGIN,
+                        "state": "CHANGES_REQUESTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:00:00Z",
+                        "body": "",
+                    },
+                    {
+                        "user": GREPTILE_LOGIN,
+                        "state": "APPROVED",
+                        "commit": head,
+                        "submitted": "2026-12-19T02:00:00Z",
+                        "body": "",
+                    },
+                ],
+                "checks": [],
+                "threads": [],
+            }
+        )["state"],
+        "clean",
     )
 
     def states(q: str, g: str, c: str) -> list[dict]:
