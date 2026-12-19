@@ -330,6 +330,9 @@ def _version_check() -> str | None:
     return None
 
 
+_BOUNDARY_DETAIL_LIMIT = 10
+
+
 def _proactive_check(**_kwargs):
     """Run drift checks at a session boundary; log findings (observer-only).
 
@@ -352,8 +355,11 @@ def _proactive_check(**_kwargs):
             logger.info("hermes-guide [%s] note: %s", label, r.get("reason"))
             detail = r.get("detail")
             if isinstance(detail, list):
-                for d in detail:
+                for d in detail[:_BOUNDARY_DETAIL_LIMIT]:
                     logger.info("    - %s", d)
+                omitted = len(detail) - _BOUNDARY_DETAIL_LIMIT
+                if omitted > 0:
+                    logger.info("    - ... and %d more (run `hermes guide %s`)", omitted, label)
             logger.info("    -> load %s; confirm with `hermes guide %s`", skill, label)
         elif status == "unknown":
             # Unknown is not healthy: the check determined nothing (home
