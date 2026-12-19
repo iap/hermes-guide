@@ -198,8 +198,9 @@ release-related change (the authoritative, always-current source is
    repository ships none) and confirm its first (stderr)
    line starts with `Good "git" signature for` — stdout carries the tag
    payload, so an unredirected check can show `object ...` even for a valid
-   tag. Then push `v<plugin.yaml version>` to master,
-   then re-pin the upstream catalog entry (NousResearch/hermes-agent,
+   tag. Then push `v<plugin.yaml version>` to master. Confirm the release
+   published (`gh release view v<version>`) before re-pinning the upstream
+   catalog entry (NousResearch/hermes-agent,
    `plugin-catalog/hermes-guide.yaml`): sha = `git rev-parse v<version>^{commit}`,
    version = tag without the `v`. Refresh an open pin PR rather than opening a
    second one; run `python scripts/validate_plugin_catalog.py plugin-catalog` in

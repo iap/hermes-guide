@@ -459,7 +459,8 @@ The changelog section ships **inside the version-bump PR**, not on the tag.
    has a section, and that the tag is annotated with a GitHub-verified
    signature (the tag ruleset's required_signatures covers commits, not
    the tag object).
-4. Re-pin the upstream catalog listing. Its `sha` and `version` live in
+4. Re-pin the upstream catalog listing, after the release is published
+   (`gh release view v<version>`). Its `sha` and `version` live in
    `plugin-catalog/hermes-guide.yaml` in `NousResearch/hermes-agent`, and they
    follow the tag, not the merge commit: `sha` is
    `git rev-parse v<version>^{commit}` and `version` is the tag without the
