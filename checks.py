@@ -2854,7 +2854,7 @@ def _check_update_lock_only(home):
                 "id": "UPDATE_LOCK_UNREADABLE",
                 "status": "unknown",
                 "reason": "update lock present but unreadable",
-                "detail": candidate,
+                "detail": f"{candidate} ({exc.strerror or exc})",
             }
         lock_path = candidate
         break
