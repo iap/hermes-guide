@@ -140,7 +140,7 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    | `/agentic_review` | trigger ONLY if the PR-wide history shows Qodo has never reviewed (silent) AND no trigger is already pending | do not trigger | do not trigger — head already reviewed |
    | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo's findings are resolved and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
    | `@coderabbitai full review` | not part of the normal flow; a coverage gap escalates to the owner (a second request on one head is still spam) | do not trigger | do not trigger |
-   | CodeRabbit check `skipped` | **No review, and not a reason to re-trigger on this head** (rate limit, plan cap, or refusal). Record the conclusion, wait for a new head, or escalate to the owner; `skipped` is never a clean verdict | do not trigger | do not trigger |
+   | CodeRabbit check `skipped` | **No review** (rate limit, plan cap, or refusal). Record the conclusion and its reset time (see [Follow-up review rounds](#follow-up-review-rounds)); retry once at `reset_at` only if the head is still settled, otherwise wait for a new head or escalate. `skipped` is never a clean verdict | do not trigger before `reset_at` | do not trigger |
 
 4. Spam rules (the reason PR #429 collected five `/agentic_review` posts on one
    head):
