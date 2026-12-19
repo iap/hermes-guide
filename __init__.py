@@ -358,9 +358,12 @@ def _proactive_check(**_kwargs):
             logger.info("hermes-guide [%s] note: %s", label, r.get("reason"))
             detail = r.get("detail")
             if label in _DETAIL_LOG_SCOPES and isinstance(detail, list):
-                for d in detail[:_BOUNDARY_DETAIL_LIMIT]:
+                # The skills detail starts with the skills directory path;
+                # only the install hints are safe for a log record.
+                hints = [d for d in detail if d.startswith("hermes ")]
+                for d in hints[:_BOUNDARY_DETAIL_LIMIT]:
                     logger.info("    - %s", d)
-                omitted = len(detail) - _BOUNDARY_DETAIL_LIMIT
+                omitted = len(hints) - _BOUNDARY_DETAIL_LIMIT
                 if omitted > 0:
                     logger.info("    - ... and %d more (run `hermes guide %s`)", omitted, label)
             logger.info("    -> load %s; confirm with `hermes guide %s`", skill, label)

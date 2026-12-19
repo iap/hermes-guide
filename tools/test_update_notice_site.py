@@ -94,7 +94,7 @@ def main(argv: list[str]) -> int:
                 "skills": {
                     "status": "informational",
                     "reason": "many missing skills",
-                    "detail": [f"install skill-{i}" for i in range(50)],
+                    "detail": [f'hermes skills install "src/skills/skill-{i}"' for i in range(50)],
                 }
             }
             try:
