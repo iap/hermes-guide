@@ -417,13 +417,15 @@ def _has_symlink_cycle(skills_root):
     except OSError:
         return False
     root_has = "SKILL.md" in root_names and not os.path.isdir(os.path.join(skills_root, "SKILL.md"))
-    stack = [[skills_root, frozenset({root_real}), root_names, 0, root_has]]
+    stack: list[tuple[str, frozenset[str], list[str], int, bool]] = [
+        (skills_root, frozenset({root_real}), root_names, 0, root_has)
+    ]
     while stack:
-        dirpath, ancestors, names, idx, has_skill_md = stack[-1]
+        dirpath, ancestors, names, idx, has_skill_md = stack.pop()
         if idx >= len(names):
-            stack.pop()
             continue
-        stack[-1][3] = idx + 1
+        if idx + 1 < len(names):
+            stack.append((dirpath, ancestors, names, idx + 1, has_skill_md))
         name = names[idx]
         if name in constants.SKILL_EXCLUDED_DIRS:
             continue
@@ -441,7 +443,7 @@ def _has_symlink_cycle(skills_root):
         except OSError:
             continue
         child_has = "SKILL.md" in child_names and not os.path.isdir(os.path.join(child, "SKILL.md"))
-        stack.append([child, ancestors | {real}, child_names, 0, child_has])
+        stack.append((child, ancestors | {real}, child_names, 0, child_has))
     return False
 
 
@@ -473,13 +475,15 @@ def _skill_index_paths(skills_root):
     root_has = "SKILL.md" in root_names and not os.path.isdir(os.path.join(skills_root, "SKILL.md"))
     if root_has:
         found.append(os.path.join(skills_root, "SKILL.md"))
-    stack = [[skills_root, frozenset({root_real}), root_names, 0, root_has]]
+    stack: list[tuple[str, frozenset[str], list[str], int, bool]] = [
+        (skills_root, frozenset({root_real}), root_names, 0, root_has)
+    ]
     while stack:
-        dirpath, ancestors, names, idx, has_skill_md = stack[-1]
+        dirpath, ancestors, names, idx, has_skill_md = stack.pop()
         if idx >= len(names):
-            stack.pop()
             continue
-        stack[-1][3] = idx + 1
+        if idx + 1 < len(names):
+            stack.append((dirpath, ancestors, names, idx + 1, has_skill_md))
         name = names[idx]
         if name in constants.SKILL_EXCLUDED_DIRS:
             continue
@@ -499,7 +503,7 @@ def _skill_index_paths(skills_root):
         child_has = "SKILL.md" in child_names and not os.path.isdir(os.path.join(child, "SKILL.md"))
         if child_has:
             found.append(os.path.join(child, "SKILL.md"))
-        stack.append([child, ancestors | {real}, child_names, 0, child_has])
+        stack.append((child, ancestors | {real}, child_names, 0, child_has))
     return sorted(found)
 
 

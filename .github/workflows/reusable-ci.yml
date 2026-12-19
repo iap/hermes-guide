@@ -165,7 +165,9 @@ jobs:
         # Windows mypy coverage is wanted.
         if: runner.os == 'Linux' && inputs.run-full-gate
         run: |
-          pip install mypy types-PyYAML
+          # Pin the analyzer: an unpinned mypy changed its inference and
+          # turned master red without a code change. Bump deliberately.
+          pip install 'mypy==2.5.0' types-PyYAML
           # mypy rejects the hyphenated `hermes-guide` dir as a package name;
           # typecheck the modules under a valid package name.
           mkdir -p /tmp/hermes_guide
