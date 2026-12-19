@@ -1,7 +1,7 @@
 ---
 name: diagnosing-browser
 description: Diagnose Hermes browser automation issues — CDP connection failures, attach problems, agent-browser/build-gate history, and browser tool errors across the pre-v52 built-in tools and the v52 browser_exec surface.
-version: 1.1.12
+version: 1.1.13
 metadata:
   hermes:
     tags: [hermes, browser, cdp, playwright, troubleshooting]
@@ -78,7 +78,7 @@ browser:
 3. `curl http://127.0.0.1:9222/json/version` — verify CDP endpoint is reachable (pre-v52 `backend: cdp`, or v52+ with `cdp_url` set; other runtimes verify their own path — see step 7).
 4. Check config.yaml `browser:` block — pre-v52: backend and endpoint; v52+: `cdp_url`, `engine`, `executable_path`.
 5. Match the failure: not connecting → pitfall 1; Chrome-version-gated tools → pitfall 2 (only if reproduced now); Playwright missing → pitfall 3 (pre-v52), except on macOS 12 where pitfall 9's missing-binary check comes first (its install advice repeats the unsupported install); gated although configured → pitfall 4 (only if the current error names agent-browser on a pre-v52 build).
-6. Apply the fix, then verify by route: CDP attach → `/browser connect` + `/browser status` plus a `browser_exec` readback proving the tool drives that browser (pitfall 9); local pin → do **not** run `/browser connect` (it sets a CDP override that outranks the pin) — minimal `browser_exec` load plus `browser.executable_path` process-path confirmation (pitfall 9).
+6. Apply the fix, then verify by route: CDP attach → `/browser connect` + `/browser status` plus a DOM readback (`browser_exec` v52+, `browser_snapshot` pre-v52) proving the tool drives that browser (pitfall 9); local pin → do **not** run `/browser connect` (it sets a CDP override that outranks the pin) — minimal `browser_exec` load plus `browser.executable_path` process-path confirmation (pitfall 9).
 7. Headless: `/browser*` steps need a live session. Check the `browser:` block in `config.yaml`. Pre-v52: if `browser.backend` is `cdp`, verify the configured endpoint and browser build. v52+: verify `cdp_url` (or the local launch path) and `engine`.
 
 ## 5. Cross-references
@@ -99,7 +99,7 @@ hermes logs --follow          # no browser errors
 # Local pin: minimal browser_exec page load + process path == browser.executable_path (pitfall 9)
 ```
 
-Pass: CDP attach — status healthy *and* a `browser_exec` readback from the tested Chromium (after clearing any `BU_CDP_*` override); local pin — page load with the pinned executable confirmed as the launched process; either way no browser errors in logs.
+Pass: CDP attach — status healthy *and* a DOM readback from the tested Chromium (`browser_exec` v52+, `browser_snapshot` pre-v52, after clearing any `BU_CDP_*` override); local pin — page load with the pinned executable confirmed as the launched process; either way no browser errors in logs.
 
 Fail: re-check the pitfall matched and re-apply the fix.
 
@@ -120,7 +120,7 @@ Your browser automation fails — browser tools return empty or timeout, the CDP
 | MEDIUM | Playwright/Chromium install or launch fails on macOS 12 (Intel) | Install refusal ("does not support chromium on mac12"), dyld VideoToolbox abort, or the client's named cache path absent — each reproduced; the existence check plus `<binary> --version` probe separates missing/dead binaries from configuration (pitfall 9) |
 
 ### Recommended Fix
-Reproduce first: confirm the failure on the current browser build and read the routed error. Only downgrade Chrome below 144 if a current failure implicates the build, and only install agent-browser (`hermes pm install agent-browser`, pre-v52 only) if the current error names it. On macOS 12, reproduce with the binary `--version` probe first (pitfall 9) — a dyld abort there means pin a known-good cached build via `executable_path`/CDP attach, not a config change. On v52+ route all browser work through `browser_exec` — never the retired built-in tool names. For CDP attach, run `/browser connect` (after clearing any `BU_CDP_URL`/`BU_CDP_WS` override in the Hermes process, which outranks the connect endpoint) and verify with `/browser status` as a diagnostic plus a `browser_exec` readback from the tested Chromium; for the local pin, do not run `/browser connect` (it sets a CDP override that outranks `browser.executable_path`) — verify with a minimal `browser_exec` page load and the process path of `browser.executable_path`, as in pitfall 9.
+Reproduce first: confirm the failure on the current browser build and read the routed error. Only downgrade Chrome below 144 if a current failure implicates the build, and only install agent-browser (`hermes pm install agent-browser`, pre-v52 only) if the current error names it. On macOS 12, reproduce with the binary `--version` probe first (pitfall 9) — a dyld abort there means pin a known-good cached build via `executable_path`/CDP attach, not a config change. On v52+ route all browser work through `browser_exec` — never the retired built-in tool names. For CDP attach, run `/browser connect` (after clearing any `BU_CDP_URL`/`BU_CDP_WS` override in the Hermes process, which outranks the connect endpoint) and verify with `/browser status` as a diagnostic plus a DOM readback from the tested Chromium (`browser_exec` v52+, `browser_snapshot` pre-v52); for the local pin, do not run `/browser connect` (it sets a CDP override that outranks `browser.executable_path`) — verify with a minimal `browser_exec` page load and the process path of `browser.executable_path`, as in pitfall 9.
 
 ### References
 - `$HERMES_HOME/config.yaml` (`hermes config path` prints it) — the `browser:` block (pre-v52 `backend` + `cdp:`/`playwright:` sub-blocks; v52+ `cdp_url`/`engine`/`user_data_dir` keys)
