@@ -42,9 +42,9 @@ def _load_module():
     """
     import importlib
     td = Path(tempfile.mkdtemp())
-    # Copy the three plugin sources to the temp root (so `import constants` works)
-    for name in ("__init__.py", "checks.py", "constants.py"):
-        shutil.copy(REPO / name, td / name)
+    # Copy every top-level plugin module to the temp root (so `import constants` works)
+    for src in sorted(REPO.glob("*.py")):
+        shutil.copy(src, td / src.name)
     # Copy the drift script itself
     shutil.copy(REPO / "tools" / "check_upstream_drift.py",
                 td / "check_upstream_drift.py")

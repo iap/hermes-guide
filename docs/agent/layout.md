@@ -11,6 +11,7 @@ tracked top-level path and every `.github/` file.
 | `plugin.yaml` | Plugin manifest — name, version, config schema. Declares no `capabilities:` on purpose |
 | `__init__.py` | Plugin entrypoint; registers `/hermes-doctor` and `hermes guide` |
 | `checks.py` | The read-only health checks and the `_CHECKS` registry every doc derives its scope list from |
+| `checks_redaction.py` | Credential redaction for hook and doctor output; `checks.py` re-exports every name as a facade |
 | `constants.py` | Single source of truth for names/values that drift across Hermes versions |
 | `pyproject.toml` | Project metadata and the mypy configuration |
 | `skills/<name>/SKILL.md` | The skills tap surface (one directory per skill) |
