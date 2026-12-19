@@ -92,9 +92,10 @@ def _repo(explicit: str | None) -> str:
 
 def fetch(pr: int, repo: str) -> dict:
     base = f"repos/{repo}"
-    head = json.loads(_gh(["pr", "view", str(pr), "--repo", repo, "--json", "headRefOid"]))[
-        "headRefOid"
-    ]
+    view = json.loads(
+        _gh(["pr", "view", str(pr), "--repo", repo, "--json", "headRefOid,mergeStateStatus"])
+    )
+    head = view["headRefOid"]
     owner, name = repo.split("/", 1)
     threads_out = _gh(
         [
@@ -130,9 +131,10 @@ def fetch(pr: int, repo: str) -> dict:
             ".check_runs[] | {name, app: .app.slug, status, conclusion,"
             " started: .started_at, completed: .completed_at, summary: .output.summary}",
         ),
-        "status": json.loads(
-            _gh([ "api", f"{base}/commits/{head}/status", "--jq", "{state, contexts: [.statuses[] | .context]}"])
+        "statuses": _json_lines(
+            f"{base}/commits/{head}/statuses", ".[] | {context, state, created: .created_at}"
         ),
+        "merge_state": view["mergeStateStatus"],
         "threads": [json.loads(line) for line in threads_out.splitlines() if line.strip()],
         "head_commit": _gh(
             ["api", f"{base}/commits/{head}", "--jq", ".commit.committer.date"]
@@ -276,7 +278,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     }
 
 
-def next_action(states: list[dict], qodo_trigger: bool, cr_trigger: bool) -> str:
+def next_action(states: list[dict], cr_trigger: bool) -> str:
     by = {s["bot"]: s for s in states}
     auto_open = by["qodo"]["open"] + by["greptile"]["open"]
     if auto_open:
@@ -284,7 +286,9 @@ def next_action(states: list[dict], qodo_trigger: bool, cr_trigger: bool) -> str
     if by["qodo"]["state"] == "not-heard":
         return "WAIT_QODO"
     if by["qodo"]["state"] == "stale":
-        return "WAIT_QODO" if qodo_trigger else "QODO_RETRIGGER_ONCE"
+        # Qodo re-reviews every head automatically; a stale record is a wait,
+        # never a reason to post /agentic_review.
+        return "WAIT_QODO"
     cr = by["coderabbit"]
     if cr["state"] == "clean":
         return "MERGE_IF_AUTHORIZED"
@@ -310,24 +314,24 @@ def evaluate(data: dict, now: datetime) -> dict:
         for c in triggers
         if boundary is None or (_ts(c["created"]) or now) >= boundary
     ]
-    qodo_trigger = any(
-        re.match(r"^/agentic_review(?:\s|$)", c["body"] or "") for c in on_head_triggers
-    )
     cr_trigger = any(
         re.match(r"^@coderabbitai", c["body"] or "") for c in on_head_triggers
     )
     open_threads = [t for t in data["threads"] if not t["resolved"]]
-    required = data["status"]
-    gate_ok = required["state"] == "success" and "gate" in required["contexts"]
+    gate_rows = [s for s in data["statuses"] if s["context"] == "gate"]
+    gate = max(gate_rows, key=lambda s: s["created"]) if gate_rows else None
+    gate_ok = bool(gate and gate["state"] == "success")
     codeql = _latest_check(data["checks"], "CodeQL")
     ci_ok = gate_ok and bool(codeql and codeql["conclusion"] == "success")
-    action = next_action(states, qodo_trigger, cr_trigger)
+    action = next_action(states, cr_trigger)
     blockers: list[str] = []
     if not ci_ok:
         blockers.append("ci")
     blockers.extend(f"{s['bot']}:{s['state']}" for s in states if s["state"] != "clean")
     if open_threads:
         blockers.append(f"threads:{len(open_threads)}")
+    if data.get("merge_state") != "CLEAN":
+        blockers.append(f"mergeState:{data.get('merge_state')}")
     ready = not blockers
     if ready:
         action = "MERGE_IF_AUTHORIZED"
@@ -340,7 +344,7 @@ def evaluate(data: dict, now: datetime) -> dict:
             {"path": t["path"], "line": t["line"], "author": t["author"]} for t in open_threads
         ],
         "ci_ok": ci_ok,
-        "trigger_on_head": qodo_trigger or cr_trigger,
+        "trigger_on_head": cr_trigger,
         "action": action,
         "ready": ready,
     }
@@ -581,17 +585,17 @@ def _selftest() -> int:
 
     case(
         "coderabbit waits for qodo",
-        next_action(states("not-heard", "clean", "not-heard"), False, False),
+        next_action(states("not-heard", "clean", "not-heard"), False),
         "WAIT_QODO",
     )
     case(
-        "qodo trigger does not block coderabbit",
-        next_action(states("clean", "clean", "not-heard"), True, False),
-        "TRIGGER_CODERABBIT_ONCE",
+        "stale qodo waits",
+        next_action(states("stale", "clean", "not-heard"), False),
+        "WAIT_QODO",
     )
     case(
         "coderabbit trigger on head blocks",
-        next_action(states("clean", "clean", "not-heard"), False, True),
+        next_action(states("clean", "clean", "not-heard"), True),
         "WAIT_CODERABBIT",
     )
     for f in failures:
