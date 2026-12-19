@@ -93,13 +93,27 @@ def _run(script: str) -> tuple[int, str]:
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
+def _gate_display(script: str) -> str:
+    """The real relative path of a gate, or the descriptive key unchanged.
+
+    Gates live under tools/, except the scanner-hygiene guard whose literal
+    attack-string fixtures must sit under tests/. Descriptive entries in
+    ``_SLOW`` (``tools/test_*.py (rest)``) are already fully qualified and
+    have no single file to resolve.
+    """
+    for parent in ("tools", "tests"):
+        if (REPO / parent / script).is_file():
+            return f"{parent}/{script}"
+    return script
+
+
 def _list() -> int:
     print("Hermetic tier — runs on every commit:")
     for script, why in _GATES.items():
-        print(f"  tools/{script}\n      {why}")
+        print(f"  {_gate_display(script)}\n      {why}")
     print("\nLeft to CI (why it is excluded):")
     for script, why in _SLOW.items():
-        print(f"  tools/{script}\n      {why}")
+        print(f"  {_gate_display(script)}\n      {why}")
     return 0
 
 
