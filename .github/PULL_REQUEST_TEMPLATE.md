@@ -24,7 +24,7 @@ WSL version, state it with that claim.
 The OS / shell value is READ BY label-pr-metadata.yml and becomes a `macos`,
 `linux`, `windows` or `wsl` label. A `Priority: P1` line below becomes a
 priority label. Both are optional and both fail open: leave them bracketed or
-omit them and no label is applied. Labeler v5 cannot read the body, which is
+omit them and no label is applied. Labeler cannot read the body, which is
 why a separate workflow does this rather than .github/labeler.yml. -->
 - OS / shell: [e.g. macOS + zsh (POSIX) / Linux + bash / Windows native + PowerShell / WSL]
 - Priority: [P1 / P2 / P3 — optional; P1 blocks a release for a user, P2 is a

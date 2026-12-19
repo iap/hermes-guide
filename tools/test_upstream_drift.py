@@ -145,6 +145,41 @@ def case_uncapped_requires_both():
             os.environ["DRIFT_DRY_RUN"] = saved_dry_run
 
 
+def case_verify_facts_extracts_and_flags():
+    """verify_facts reads each fact from the named source, not a stale path.
+
+    A module split upstream moves a symbol to a new file; if DRIFT_FACTS keeps
+    the old path, verify_facts must say the source cannot be read rather than
+    passing silently. Uses a throwaway git repo so the real git() path runs.
+    """
+    import subprocess
+    import tempfile
+    from unittest import mock
+
+    root = Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "pkg").mkdir()
+    (root / "pkg" / "leaf.py").write_text('VALUE = "42"\n', encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.email=t@example.com",
+         "-c", "user.name=t", "commit", "-qm", "fixture"],
+        check=True,
+    )
+    facts = [
+        ("present", "pkg/leaf.py", r'VALUE\s*=\s*"([^"]+)"', "42"),
+        ("wrong value", "pkg/leaf.py", r'VALUE\s*=\s*"([^"]+)"', "41"),
+        ("missing source", "pkg/absent.py", r"X", "1"),
+        ("pattern absent", "pkg/leaf.py", r"NEVER\s*=\s*(\d+)", "1"),
+    ]
+    with mock.patch.object(mod, "DRIFT_FACTS", facts):
+        errors = mod.verify_facts(str(root), "HEAD")
+    assert len(errors) == 3, errors
+    assert any("upstream now `42`, hermes-guide asserts `41`" in e for e in errors), errors
+    assert any("could not read upstream pkg/absent.py" in e for e in errors), errors
+    assert any("pattern not found in upstream pkg/leaf.py" in e for e in errors), errors
+
+
 def main() -> int:
     cases = [v for k, v in globals().items() if k.startswith("case_")]
     failures = []

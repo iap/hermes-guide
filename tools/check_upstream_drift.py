@@ -50,7 +50,9 @@ WATCH_FILES = os.environ.get(
     # File-level history watch for the credential-pool mapping: the value
     # assertion was dropped (a secret-named expected value trips the
     # clear-text-logging gate), so history review carries the coverage.
-    "agent/credential_pool.py hermes_cli/auth.py",
+    # The credential pool is a package upstream (split 2026-12), so the
+    # directory is the watch target, not one module.
+    "agent/credential_pool hermes_cli/auth.py",
 ).split()
 BASELINE_FILE = Path(".github/upstream-drift.baseline")
 WORKFLOWS_DIR = Path(".github/workflows")
@@ -116,10 +118,10 @@ DRIFT_FACTS = [
     # prefix. (The openai-api key-env assertion was dropped: its expected
     # value trips the clear-text-logging gate, and the claim stays
     # hand-verified in the skill footers.)
-    ("Credential pool sibling-suffix start index", "agent/credential_pool.py",
+    ("Credential pool sibling-suffix start index", "agent/credential_pool/seeding.py",
      r"(?s)def _env_key_var_candidates\(.*?\bn\s*=\s*(\d+)",
      str(constants.CREDENTIAL_POOL_SIBLING_START)),
-    ("Credential pool custom-pool prefix", "agent/credential_pool.py",
+    ("Credential pool custom-pool prefix", "agent/credential_pool/entries.py",
      r'CUSTOM_POOL_PREFIX\s*=\s*"([^"]+)"',
      constants.CREDENTIAL_POOL_CUSTOM_PREFIX),
 ]

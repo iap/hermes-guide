@@ -416,13 +416,15 @@ def _has_symlink_cycle(skills_root):
     except OSError:
         return False
     root_has = "SKILL.md" in root_names and not os.path.isdir(os.path.join(skills_root, "SKILL.md"))
-    stack = [[skills_root, frozenset({root_real}), root_names, 0, root_has]]
+    stack: list[tuple[str, frozenset[str], list[str], int, bool]] = [
+        (skills_root, frozenset({root_real}), root_names, 0, root_has)
+    ]
     while stack:
-        dirpath, ancestors, names, idx, has_skill_md = stack[-1]
+        dirpath, ancestors, names, idx, has_skill_md = stack.pop()
         if idx >= len(names):
-            stack.pop()
             continue
-        stack[-1][3] = idx + 1
+        if idx + 1 < len(names):
+            stack.append((dirpath, ancestors, names, idx + 1, has_skill_md))
         name = names[idx]
         if name in constants.SKILL_EXCLUDED_DIRS:
             continue
@@ -440,7 +442,7 @@ def _has_symlink_cycle(skills_root):
         except OSError:
             continue
         child_has = "SKILL.md" in child_names and not os.path.isdir(os.path.join(child, "SKILL.md"))
-        stack.append([child, ancestors | {real}, child_names, 0, child_has])
+        stack.append((child, ancestors | {real}, child_names, 0, child_has))
     return False
 
 
@@ -472,13 +474,15 @@ def _skill_index_paths(skills_root):
     root_has = "SKILL.md" in root_names and not os.path.isdir(os.path.join(skills_root, "SKILL.md"))
     if root_has:
         found.append(os.path.join(skills_root, "SKILL.md"))
-    stack = [[skills_root, frozenset({root_real}), root_names, 0, root_has]]
+    stack: list[tuple[str, frozenset[str], list[str], int, bool]] = [
+        (skills_root, frozenset({root_real}), root_names, 0, root_has)
+    ]
     while stack:
-        dirpath, ancestors, names, idx, has_skill_md = stack[-1]
+        dirpath, ancestors, names, idx, has_skill_md = stack.pop()
         if idx >= len(names):
-            stack.pop()
             continue
-        stack[-1][3] = idx + 1
+        if idx + 1 < len(names):
+            stack.append((dirpath, ancestors, names, idx + 1, has_skill_md))
         name = names[idx]
         if name in constants.SKILL_EXCLUDED_DIRS:
             continue
@@ -498,7 +502,7 @@ def _skill_index_paths(skills_root):
         child_has = "SKILL.md" in child_names and not os.path.isdir(os.path.join(child, "SKILL.md"))
         if child_has:
             found.append(os.path.join(child, "SKILL.md"))
-        stack.append([child, ancestors | {real}, child_names, 0, child_has])
+        stack.append((child, ancestors | {real}, child_names, 0, child_has))
     return sorted(found)
 
 
@@ -3192,8 +3196,11 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "dashboard node outdated",
         ("The PM-managed Node version differs from the lockfile pin, so the "
         "dashboard Web UI build uses a toolchain the lock does not describe."),
-        ("Ask the user to confirm before running `hermes pm install node` (explicit install bypasses the "
-        "lazy-install policy), then verify with `hermes guide dashboard`."),
+        ("Check the lock pin against the host's macOS floor first (see "
+        "`DASHBOARD_NODE_OS_FLOOR_MISMATCH`), confirm the active launcher uses "
+        "this checkout, and get the user's approval, then run `hermes pm "
+        "install node` (explicit install bypasses the lazy-install policy) and "
+        "verify with `hermes guide dashboard`."),
     ),
     "DASHBOARD_NODE_OS_FLOOR_MISMATCH": (
         "dashboard node OS floor mismatch",
@@ -3211,9 +3218,14 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "dashboard node engines mismatch",
         ("The installed Node/npm does not satisfy package.json engines, so "
         "`npm ci --engine-strict` fails during the Web UI build."),
-        ("Bump the lock to a Node that satisfies engines (`hermes pm lock "
-        "--bump node <ver>` then `hermes pm install node`), then re-run "
-        "`hermes guide dashboard`."),
+        ("Confirm the active launcher uses this checkout and get explicit "
+        "approval before changing a pin or installing. On macOS < 13 hand-set "
+        "a pin that both satisfies engines and runs here in pm/lock.json, then "
+        "run `hermes pm install --without cua-driver`; elsewhere run `hermes "
+        "pm lock --bump <label> <ver>` then `hermes pm install <label>`. If no "
+        "build satisfies both engines and this macOS, keep the pin and "
+        "upgrade macOS or use `hermes dashboard --skip-build`. An unsupported "
+        "range reads as unknown, not broken."),
     ),
     "DASHBOARD_WEBUI_STALE_BUILD": (
         "dashboard web UI stale",
@@ -3226,8 +3238,13 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "dashboard lazy installs disabled",
         ("Lazy installs are disabled while Node is missing or outdated, so the "
         "dashboard build refuses to fetch the toolchain it needs."),
-        ("Run `hermes pm install` explicitly (it bypasses the lazy policy), "
-        "then re-run `hermes guide dashboard`."),
+        ("Recover an unreadable pm/lock.json before any PM command; if it is "
+        "valid but has no Node pin, restore one that satisfies engines and "
+        "the host floor. Confirm the active launcher uses this checkout, get "
+        "the user's approval, then run `hermes pm install --without "
+        "cua-driver` on macOS < 13 (a bare install pulls the incompatible "
+        "driver) or `hermes pm install` elsewhere, and re-run `hermes guide "
+        "dashboard`."),
     ),
     "DASHBOARD_CHECKOUT_UNRESOLVED": (
         "dashboard checkout unresolved",
@@ -3648,6 +3665,107 @@ def _check_gateway_logs(home):
             "detail": detail + notes}
 
 
+_VERSION_RE = re.compile(r"^v?(\d{1,9})(?:\.(\d{1,9}))?(?:\.(\d{1,9}))?$")
+_COMPARATOR_RE = re.compile(
+    r"^(>=|<=|>|<|=|\^|~)?\s*v?(\d{1,9})(?:\.(\d{1,9}|[xX*]))?(?:\.(\d{1,9}|[xX*]))?$")
+
+
+def _version_tuple(text):
+    """(major, minor, patch) from a version string, or None when unparsable."""
+    if not isinstance(text, str):
+        return None
+    match = _VERSION_RE.match(text.strip())
+    if not match:
+        return None
+    return tuple(int(part) if part else 0 for part in match.groups())
+
+
+def _next_partial(version, given):
+    """Exclusive bound npm uses for a partial operand (`<=1.2` means <1.3.0)."""
+    if given <= 1:
+        return (version[0] + 1, 0, 0)
+    return (version[0], version[1] + 1, 0)
+
+
+def _comparator_accepts(token, have):
+    """True/False for one comparator, None when the token cannot be evaluated."""
+    if token in ("*", "x", "X"):
+        return True
+    match = _COMPARATOR_RE.match(token)
+    if not match:
+        return None
+    op = match.group(1) or ""
+    parts = []
+    for raw in match.groups()[1:]:
+        if raw is None or raw in ("x", "X", "*"):
+            break
+        parts.append(int(raw))
+    given = len(parts)
+    if not given:
+        return True  # bare wildcard
+    version = tuple(parts + [0] * (3 - given))
+    if op in ("", "="):
+        return have[:given] == version[:given] if given < 3 else have == version
+    if op == ">=":
+        return have >= version
+    if op == "<":
+        return have < version
+    if op == ">":
+        return have >= _next_partial(version, given) if given < 3 else have > version
+    if op == "<=":
+        return have < _next_partial(version, given) if given < 3 else have <= version
+    if op == "~":
+        upper = (version[0], version[1] + 1, 0) if given >= 2 else (version[0] + 1, 0, 0)
+        return version <= have < upper
+    if op == "^":
+        if version[0] > 0 or given == 1:
+            upper = (version[0] + 1, 0, 0)
+        elif version[1] > 0 or given == 2:
+            upper = (0, version[1] + 1, 0)
+        else:
+            upper = (0, 0, version[2] + 1)
+        return version <= have < upper
+    return None
+
+
+def _engines_accepts(req, version):
+    """True/False when *version* satisfies an npm engines range, None if unsure.
+
+    Every ``||`` branch is evaluated (the range is a union: one accepting
+    branch is enough), and a branch is a conjunction of comparators. This is
+    the semver reading the previous first-major comparison got wrong: `^24 ||
+    ^22` accepts Node 22.
+    """
+    have = _version_tuple(version)
+    if have is None:
+        return None
+    verdicts: list[bool | None] = []
+    for branch in str(req).split("||"):
+        merged: list[str] = []
+        for token in branch.split():
+            if merged and merged[-1] in (">=", "<=", ">", "<", "=", "^", "~"):
+                merged[-1] += token
+            else:
+                merged.append(token)
+        if not merged:
+            verdicts.append(True)  # npm reads an empty branch as unrestricted
+            continue
+        parts = [_comparator_accepts(token, have) for token in merged]
+        if None in parts:
+            # An unsupported token (hyphen range, prerelease bound, ...) makes
+            # the whole branch uncertain; a False beside it is not evidence.
+            verdicts.append(None)
+        elif False in parts:
+            verdicts.append(False)
+        else:
+            verdicts.append(True)
+    if True in verdicts:
+        return True
+    if None in verdicts:
+        return None
+    return False
+
+
 def check_dashboard():
     """Read-only audit of dashboard PM node/npm toolchain and Web UI freshness.
 
@@ -3880,54 +3998,53 @@ def check_dashboard():
     except Exception:  # nosec B110
         # Best-effort read: an unreadable package.json leaves engines_* unset.
         pass
+    engines_findings = []
     for installed, req, label in ((installed_node, engines_node, "node"), (installed_npm, engines_npm, "npm")):
-        if isinstance(req, str) and installed is None:
-            # engines.npm may be a message string (not a version range)
-            # e.g. "npm is not supported, use pnpm". Skip if not a version.
-            if label == "npm" and not re.search(r"\d", req):
-                continue
+        if not isinstance(req, str):
+            continue
+        # engines.npm may be a message string (not a version range)
+        # e.g. "npm is not supported, use pnpm". Skip only that shape: a
+        # digit-free range such as "*" or "<*" is still a range.
+        if label == "npm" and not re.search(r"\d", req) and re.search(r"[a-wyzA-WYZ]", req):
+            continue
+        if installed is None:
+            engines_findings.append(("unknown", label, req, None))
+            continue
+        verdict = _engines_accepts(req, installed)
+        if verdict is True:
+            continue
+        engines_findings.append(("broken" if verdict is False else "unknown", label, req, installed))
+    # Both requirements are examined before returning: a real violation
+    # outranks an unevaluable one, so a false node positive cannot hide an
+    # npm violation.
+    for state, label, req, installed in engines_findings:
+        if state == "broken":
             return {
                 "id": "DASHBOARD_NODE_ENGINES_MISMATCH",
                 "status": "broken",
-                "reason": f"{label} not installed but engines requires {req}",
-                "detail": [f"engines.{label}: {req}"],
+                "reason": f"{label} {installed} violates engines {req}",
+                "detail": [f"installed {label}: {installed}", f"engines.{label}: {req}"],
             }
-        if isinstance(req, str) and installed is not None:
-            # Skip non-version-range strings (e.g. npm refusal messages)
-            if label == "npm" and not re.search(r"\d", req):
-                continue
-            try:
-                have_t = tuple(int(x) for x in str(installed).split("."))
-            except Exception:
-                have_t = ()
-            def _parse(v):
-                parts=[]
-                for x in str(v).lstrip(" ^~>=<").split("."):
-                    try:
-                        parts.append(int(x))
-                    except Exception:
-                        parts.append(0)
-                return tuple(parts)
-            _m = re.search(r"(\d+(?:\.\d+)*)", req)
-            need_t = _parse(_m.group(1)) if _m else None
-            if need_t is None:
-                return {"id": "DASHBOARD_NODE_ENGINES_MISMATCH", "status": "unknown", "reason": f"engines.{label} range {req} cannot be evaluated", "detail": f"engines.{label}: {req}"}
-            # engines like ">=26.12.1" or "^24 || >=26": compare major; for simplicity, if installed major < need major, mismatch
-            if have_t and have_t[0] < need_t[0]:
-                return {
-                    "id": "DASHBOARD_NODE_ENGINES_MISMATCH",
-                    "status": "broken",
-                    "reason": f"{label} {installed} violates engines {req}",
-                    "detail": [f"installed {label}: {installed}", f"engines.{label}: {req}"],
-                }
-            # minor/patch boundary when the range pins a minor
-            if have_t and need_t and len(need_t) >= 2 and "||" not in req and have_t[0] == need_t[0] and len(have_t) >= 2 and have_t[1] < need_t[1]:
-                return {
-                    "id": "DASHBOARD_NODE_ENGINES_MISMATCH",
-                    "status": "broken",
-                    "reason": f"{label} {installed} violates engines {req}",
-                    "detail": [f"installed {label}: {installed}", f"engines.{label}: {req}"],
-                }
+    # An unevaluable result is held instead of returned: a confirmed failure
+    # below (lazy policy, missing receipt) must win, and this is returned only
+    # if nothing else fails.
+    pending_engines = None
+    if engines_findings:
+        _state, label, req, installed = engines_findings[0]
+        reason = (
+            f"{label} not recorded in PM facts but engines requires {req}"
+            if installed is None
+            else f"engines.{label} range {req} cannot be evaluated against {installed}"
+        )
+        detail = [f"engines.{label}: {req}"]
+        if installed is not None:
+            detail.append(f"installed {label}: {installed}")
+        pending_engines = {
+            "id": "DASHBOARD_NODE_ENGINES_MISMATCH",
+            "status": "unknown",
+            "reason": reason,
+            "detail": detail,
+        }
     # Lazy policy: disabled while node is missing/outdated blocks the build
     _, cfg = _read_config()
     lazy = True
@@ -3999,12 +4116,14 @@ def check_dashboard():
                 "detail": build_json,
             }
     if not lazy:
-        return {
+        return pending_engines or {
             "id": "DASHBOARD_LAZY_INSTALL_DISABLED",
             "status": "informational",
             "reason": "lazy installs disabled (toolchain OK, web UI present)",
             "detail": "HERMES_DISABLE_LAZY_INSTALLS is set" if env_disabled else "security.allow_lazy_installs is false",
         }
+    if pending_engines:
+        return pending_engines
     return {
         "status": "healthy",
         "reason": "dashboard toolchain OK",

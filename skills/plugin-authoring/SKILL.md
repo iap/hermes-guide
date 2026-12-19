@@ -1,7 +1,7 @@
 ---
 name: plugin-authoring
 description: "Author Hermes plugins (plugin.yaml + register(ctx)) and skills (SKILL.md) — scaffolding, registration, hooks, commands, capabilities, versioning, provenance, and the read-only contract."
-version: 1.5.4
+version: 1.6.2
 metadata:
   hermes:
     tags: [hermes, plugin, skill, authoring, guide]
@@ -50,22 +50,16 @@ Key points:
 Detailed reference: `references/skill-authoring.md`
 
 A skill is a directory with a single `SKILL.md`. See the reference for
-frontmatter, naming, content rules, provenance, versioning, and routing.
+frontmatter, naming, content rules, provenance, and versioning.
 
 Key points:
 - Frontmatter: `name` (must match dir), `description`, `version` (quoted),
   `metadata.hermes.tags` + `related_skills`.
 - Provenance footer: final non-empty line dated and upstream-anchored.
 - Version bumps: typo → patch, new content → minor, rewrite → major.
-- Routing (for `diagnosing-*`): config guide bullet, README table, issue
-  template dropdown.
-- `render_docs.py --write` refreshes generated inventory blocks.
 
 ### Common pitfalls
 
-- **Untracked skill directory breaks pre-commit.** `git add skills/<name>/`
-  before committing — the gates read the working tree and an untracked
-  directory fails the count and routing gates.
 - **Handler signature drift.** `register_command`'s docstring summarizes the
   handler as `fn(raw_args: str)`, but the real contract lives in
   `hermes_cli/plugin_command_dispatch.py::invoke_plugin_command` (introduced
@@ -74,29 +68,12 @@ Key points:
   `raw_args` is passed. A handler that declares `ctx` as a positional
   parameter raises `TypeError` at invocation. Always read the dispatch module
   for the target Hermes revision.
-- **render_docs word-list ceiling.** `_word_num()` in `render_docs.py`
-  spells numbers up to twenty-eight. Adding a twenty-ninth skill
-  deliberately requires extending `_WORDS`. The guard exists so a new skill
-  count forces someone to look at the prose rather than silently producing
-  a number.
-- **README table + issue template parity.** Every shipped skill must
-  appear in the README skill table AND the `.github/ISSUE_TEMPLATE/
-  skill-drift.yml` dropdown. `tools/test_skill_counts.py` (CI-tier)
-  enforces this — run it after adding a skill.
-- **Repository-only checks.** `python tools/check_gates.py`,
-  `tools/render_docs.py`, and `tools/test_skill_counts.py` are for
-  contributions to hermes-guide. External projects use their own CI.
-- **Bot review threads.** Qodo runs automatically; CodeRabbit runs on request
-  (`@coderabbitai review`, posted by a CODEOWNER, optional). Resolve every
-  thread with file:line evidence before merge — never auto-resolve to unblock.
-  A silent or empty CodeRabbit run counts as "not heard", not "clean".
 - **Hardcoded hook event names.** The valid set is `VALID_HOOKS` in
   `hermes_cli/plugins.py` and grows across releases. Read the installed source.
 - **Hardcoded venv paths.** Use `project_venv_dir()` / `committed_venv()` /
   `project_python()` — never hardcode `venv/` or `.venv/`.
-- **CLI commands in skills are validated.** Every backtick command in a
-  SKILL.md is checked by `tools/check_cli_surface.py` against the installed
-  Hermes CLI. Verify commands with `hermes <cmd> --help` before writing them
+- **CLI commands in skills are validated.** Verify every command with
+  `hermes <cmd> --help` before writing it into a SKILL.md
   — hermes sessions show does not exist (use hermes sessions list).
 - **Secure file permissions in recommendations.** Never recommend `chmod 644`
   on sensitive files like `state.db` — use `chmod 600` to preserve
@@ -108,8 +85,9 @@ Key points:
   (commands come from built-ins, skills-as-slash, bundles, and plugins); hooks
   span four separate systems; plugins are `plugin.yaml` + `register(ctx)`, not
   `plugin.json`.
-  plugin + skills tap that only inspects Hermes. Never edit Hermes source to
-  fix a guide finding.
+- **Confusing the diagnostic with the runtime.** hermes-guide is a plugin +
+  skills tap that only inspects Hermes. Never edit Hermes source to fix a guide
+  finding.
 - **Hermes config is YAML, never JSON.**
 - **Every diagnosis should end in a concrete action** followed by a `/reload-*`
   or restart.
@@ -119,13 +97,12 @@ Key points:
 After authoring a plugin or skill, confirm it is valid:
 
 ```bash
-python tools/verify_plugin.py .
 hermes plugins list
 hermes skills list
 ```
 
-**Pass:** `verify_plugin.py` reports 0 failures; plugin appears in `hermes plugins list`; skill appears in `hermes skills list`.
+**Pass:** the plugin appears in `hermes plugins list` as enabled. A bundled skill loads as `plugin:skill` via `skill_view` (the CLI `hermes skills list` reads the filesystem catalog and does not list plugin-registered skills); a tap-installed skill appears in `hermes skills list`, but its Source column names the install type, not the tap repository - verify the origin by the entry's `identifier` in the active profile's `skills/.hub/lock.json`, and confirm `skill_view` loads that copy (a project skill can shadow it). If the plugin registers a command or tool, one of them must respond; if it registers only a hook, trigger that event in a test profile (or an automated test) and assert the callback's intended effect - a silent hook prints nothing, so the assertion, not the two list commands, is the check.
 
-**Fail:** Verification errors — fix the reported issues and re-run; plugin missing — check `plugin.yaml` manifest and `register(ctx)` signature; skill missing — check `SKILL.md` frontmatter and directory name.
+**Fail:** plugin missing — check `plugin.yaml` manifest and `register(ctx)` signature; skill missing — check `SKILL.md` frontmatter and directory name.
 
-*Facts verified 2026-10-31 against upstream source: `hermes_cli/plugins.py` at `cedf4a3d` (VALID_HOOKS, register_hook, register_command — documents `fn(raw_args: str)` only); `hermes_cli/plugin_command_dispatch.py` introduced in `06e8c5bc` (context-keyword contract); `hermes_cli/plugins_manifest.py` at `cedf4a3d` (requires_hermes, python_dependencies, config_schema); `hermes_cli/skills_hub.py` at `cedf4a3d` (tap install); `tools/render_docs.py` (_word_num ceiling, selftest guard); `tools/test_skill_counts.py` (README table + issue template parity); and the official docs (hermes-agent.nousresearch.com/docs). Plugin manifest fields and skill frontmatter verified against this repo's own `plugin.yaml` and `skills/*/SKILL.md`. Re-verify before reuse.*
+*Facts verified 2026-10-31 against upstream source: `hermes_cli/plugins.py` at `cedf4a3d` (VALID_HOOKS, register_hook, register_command — documents `fn(raw_args: str)` only); `hermes_cli/plugin_command_dispatch.py` introduced in `06e8c5bc` (context-keyword contract); `hermes_cli/plugins_manifest.py` at `cedf4a3d` (requires_hermes, python_dependencies, config_schema); `hermes_cli/skills_hub.py` at `cedf4a3d` (tap install); and the official docs (hermes-agent.nousresearch.com/docs). Re-verify before reuse.*
