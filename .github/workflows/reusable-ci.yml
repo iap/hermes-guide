@@ -165,7 +165,9 @@ jobs:
         # Windows mypy coverage is wanted.
         if: runner.os == 'Linux' && inputs.run-full-gate
         run: |
-          pip install mypy types-PyYAML
+          # Pin the analyzer: an unpinned mypy changed its inference and
+          # turned master red without a code change. Bump deliberately.
+          pip install 'mypy==2.5.0' types-PyYAML
           # mypy rejects the hyphenated `hermes-guide` dir as a package name;
           # typecheck the modules under a valid package name.
           mkdir -p /tmp/hermes_guide
@@ -698,6 +700,12 @@ jobs:
         # placeholder handling are behavior, not configuration. Pure string
         # work: no network, no git, no CLI.
         run: python tools/pr_metadata_labels.py --selftest
+
+      - name: Review-state classifier regression
+        # The classifier turns three bots' records into one merge decision;
+        # its parsers and fail-closed rules are behavior. Pure strings: no
+        # network, no gh, no PR.
+        run: python tools/review_state.py --selftest
 
       - name: Doc skill/check count consistency
         # Pure file reads + git ls-files (also in the hermetic tier); fast tier.

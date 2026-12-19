@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# Repository policy: Qodo is the automatic primary reviewer. CodeRabbit runs on
-# request only: `@coderabbitai review` (incremental), requested by a CODEOWNER
-# (the request is optional), after Qodo is clean. `full review` is not part of
+# Repository policy: Qodo and Greptile are the automatic reviewers. CodeRabbit
+# runs on request only: `@coderabbitai review` (incremental), requested by a
+# CODEOWNER (the request is optional), after the automatic reviewers are clean. `full review` is not part of
 # the normal flow. The v2 schema has no per-command permission setting, so
 # "CODEOWNER only" is a convention, not something this file enforces;
 # `chat.allow_non_org_members` below is the closest real control. Code-owner
@@ -12,12 +12,12 @@
 # mean the PR was skipped, refused, or left unreviewed. The explicit request above
 # is the trigger. Auto review stays off so two reviewers do not re-report the same
 # findings on one pass (duplicate comments) or contradict each other with
-# different verdicts (bot-vs-bot conflict). One reviewer runs automatically; the
-# second runs on request once the first is clean. This does not assert that Qodo
-# covered every head — the asymmetric head-binding rule in
-# docs/agent/review-ops.md keeps CodeRabbit as the per-head gate while Qodo
-# auto-reviews each head (manual `/agentic_review` only when Qodo has never
-# reviewed the PR). These are third-party check semantics; confirm on a live PR.
+# different verdicts (bot-vs-bot conflict). Two reviewers run automatically;
+# CodeRabbit runs on request once they are clean. This does not assert that the
+# automatic reviewers covered every head — the asymmetric head-binding rule in
+# docs/agent/review-ops.md keeps CodeRabbit as the per-head gate while Qodo and
+# Greptile auto-review each head (manual `/agentic_review` only when Qodo has
+# never reviewed the PR). These are third-party check semantics; confirm on a live PR.
 #
 # `reviews.review_status: false` separately suppresses the per-push "Review
 # skipped" comment (#229).

@@ -123,8 +123,8 @@ For a read-only plugin (recommended default):
 - Do not mutate config, files, or state.
 - Do not call privileged APIs without a concrete need.
 
-`tools/check_no_mutation.py` AST-scans the plugin for mutation patterns and
-fails if it finds any. The empty-capabilities convention is enforced by CI.
+An AST guard that scans the plugin for mutation patterns should fail the build
+when it finds any. The empty-capabilities convention is enforced by CI.
 
 ### Config schema
 
@@ -183,7 +183,7 @@ through each item and report pass/fail.
 | 20 | No `capabilities:` block | Omitted entirely for read-only |
 | 21 | No config mutation | No writes to config files |
 | 22 | No state mutation | No writes to `~/.hermes/` paths |
-| 23 | AST scan clean | `check_no_mutation.py` passes |
+| 23 | AST scan clean | No mutation patterns in the plugin source |
 
 ### Activation
 
@@ -199,14 +199,13 @@ through each item and report pass/fail.
 # Manifest validation
 python -c "import yaml; yaml.safe_load(open('plugin.yaml'))"
 
-# Hermetic gates (for hermes-guide contributions)
-python tools/check_gates.py
+# Read-only contract: inspect the source for config/file/state writes
+# (an AST guard in CI is the usual enforcement)
 
-# Read-only contract
-python tools/check_no_mutation.py
-
-# Install scan (CI-tier, needs Hermes checkout)
-python tools/check_install_scan.py --src /path/to/hermes-agent
+# Discovery + registration check in a temporary home (does not install;
+# doctor imports the plugin and runs its registration code, so only point
+# it at source you have reviewed)
+hermes plugins doctor . --ci
 ```
 
 ### Official reference

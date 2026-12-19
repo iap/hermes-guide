@@ -86,7 +86,7 @@ as a plugin.
 ## Use the plugin
 
 - **In a session:** `/hermes-doctor` for every surface, or `/hermes-doctor mcp` for one.
-- **In a terminal:** `hermes guide`. Exits `1` if any surface is broken or unknown, `2` for an unrecognized scope name, `0` when healthy. The JSON top-level `status` is `broken` when a check is broken, `unknown` when the only non-healthy checks could not be measured, and `healthy` otherwise. On a degraded host — where every `hermes` launch replays a minutes-long update tail — `hermes guide --fast` runs all twelve checks in-process with no subprocess.
+- **In a terminal:** `hermes guide`. Exits `1` if any surface is broken or unknown, `2` for an unrecognized scope name, `0` when healthy. The JSON top-level `status` is `broken` when a check is broken, `unknown` when the only non-healthy checks could not be measured, and `healthy` otherwise. On a degraded host — where every `hermes` launch replays a minutes-long update tail — `hermes guide --fast` runs every check in-process with no subprocess; the dashboard toolchain check cannot be inspected that way and reports `unknown` (`FAST_MODE_UNRESOLVED`) instead of a verdict.
 - **Deep hooks:** `hermes guide hooks --deep` (or `/hermes-doctor hooks --deep`) runs `hermes hooks doctor`, which executes each approved hook once. The default hooks check runs nothing.
 - **Machine-readable:** `hermes guide mcp --json` prints one JSON document instead of the report — schema `2`, envelopes unchanged, top-level `status` derived (`broken` > `unknown` > `healthy`), update notice suppressed (exit codes above still apply). Agents and scripts parse that document; plain `grep`-style consumers keep the text output.
 - **Finding ids:** every broken or unknown result carries a stable `id`, `impact`, and `fix`; the [finding catalog](docs/findings.md) lists scope separately, and `--json` emits those keys in each finding envelope under its scope key.
@@ -172,16 +172,12 @@ Every diagnosis resolves to a concrete action: a `hermes <subcommand>` command o
 
 ## Machine-readable diagnostics
 
-Phase 4 shipped the machine-readable contract. `hermes guide --json` emits one
-document per run, every `broken` or `unknown` finding carries a stable `id` with
-plain-language `impact` and a concrete `fix`, and the
-[finding catalog](docs/findings.md) is generated from that registry. The triage
-and router skills consume the contract. Runtime repair stays
-upstream with `hermes doctor --fix`; `hermes doctor --live` only runs bounded,
-read-only health probes.
-
-No next phase is scoped yet; [open
-issues](https://github.com/iap/hermes-guide/issues) carry the work.
+`hermes guide --json` emits one document per run: every `broken` or `unknown`
+finding carries a stable `id` with plain-language `impact` and a concrete
+`fix`, and the [finding catalog](docs/findings.md) is generated from that
+registry. The triage and router skills consume the contract. Runtime repair
+stays upstream with `hermes doctor --fix`; `hermes doctor --live` only runs
+bounded, read-only health probes.
 
 ## Contributing
 

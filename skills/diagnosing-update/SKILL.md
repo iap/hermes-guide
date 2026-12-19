@@ -1,7 +1,7 @@
 ---
 name: diagnosing-update
 description: Diagnose Hermes update issues — stale update lock, dead owner PID, wedged checkout, and update failures.
-version: 1.0.5
+version: 1.0.6
 metadata:
   hermes:
     tags: [hermes, update, troubleshooting]
@@ -73,7 +73,7 @@ If the layout is still unrecognized, reinstall with the standard installer (see 
 - If the update tail has already hit its six-attempt cap, clear `~/.hermes/installs/<install-id>/source-completion-pending` and `source-completion-attempts` before the install.
 - Then run `hermes pm install --without cua-driver` — the default closure installs the pinned node, npm and pnpm while leaving cua-driver out. `--without` shapes the default closure and cannot be combined with package names, so `hermes pm install node` is not the repair for this host class.
 - Verify with `hermes pm doctor` and one uninterrupted `hermes --version`. Do not run a full `hermes update` as the resume step: its re-resolution can replace the pin.
-- See `docs/agent/deep-ops.md` (macOS < 13 host limitation) and AGENTS.md "Traps" for details. For a thin-client `Gateway connection timed out; no local fallback` during the drift, see `diagnosing-gateway` §3c.
+- On macOS < 13, treat the hand-set pin as the supported state: the newest Node cannot run there, so a full `hermes update` re-resolves the pin and is not the resume step. For a thin-client `Gateway connection timed out; no local fallback` during the drift, see `diagnosing-gateway` §3c.
 
 ### Pending update tail
 

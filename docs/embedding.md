@@ -23,7 +23,7 @@ interface. Keep them broad and symptom-shaped when editing.
 
 | Model | What the user gets | Playbooks available |
 |---|---|---|
-| Plugin only (`hermes plugins install hermes-guide`) | `/hermes-doctor`, `hermes guide`, and the `start` router skill (registered by the plugin itself) | Router only — routes to `hermes guide` |
+| Plugin only (`hermes plugins install hermes-guide`, then enable it) | `/hermes-doctor`, `hermes guide`, and the `start` router skill (registered by the plugin itself) | Router only — routes to `hermes guide` |
 | Plugin + tap | Above + full `diagnosing-*` playbook set under `$HERMES_HOME/skills/` | Full set |
 | Tap only | Playbooks under `$HERMES_HOME/skills/`; no plugin commands | Full set, no `hermes guide` |
 

@@ -5,14 +5,22 @@ in [deep-ops.md](deep-ops.md).
 
 ## Merge stop rule
 
-Before merging, both facts must be true on the current head:
+Before merging, all three facts must be true on the current head:
 
 - Qodo has a review verdict on the current head with no open findings.
+- Greptile has a review verdict on the current head with no open findings.
 - CodeRabbit has a **review record** on the current head with a clean verdict.
 
-`mergeStateStatus: CLEAN` does not satisfy either fact. A CodeRabbit check with
+An unresolved thread from any reviewer bot blocks the merge through
+`required_review_thread_resolution`, whatever that bot's verdict says.
+
+`mergeStateStatus: CLEAN` does not satisfy any fact. A CodeRabbit check with
 `conclusion: skipped` is **not a review**; treat it as "no review on this head"
-and run the trigger gate.
+and run the trigger gate. A review row in state `DISMISSED` is not a record
+either: a later push superseded it, so it is never a clean verdict. A missing
+fact is never a clean fact: it blocks the merge unless a maintainer
+authorization that names the missing fact is recorded in the PR summary. An
+authorization records a gap; it does not convert it into a review.
 
 ## Review sequence
 
@@ -22,11 +30,11 @@ with file:line evidence, not implemented.
 
 | Step | State | Action |
 |---|---|---|
-| 1. Primary reviewer | Finding bot (Qodo) has open findings | Reproduce and cross-check each finding. Fix confirmed defects; reply with evidence and wait for the bot to accept or decline. Never click Resolve yourself. Re-run until clean. |
-| 2. Second reviewer | Primary is clean on the current head | A CODEOWNER requests `@coderabbitai review` (incremental; optional on work-in-progress heads, required on the head being merged). Wait for the review record; a trigger comment is not a review. |
+| 1. Automatic reviewers | A finding bot (Qodo or Greptile) has open findings | Reproduce and cross-check each finding. Fix confirmed defects; reply with evidence and wait for each bot to accept or decline. Never click Resolve yourself. Re-run until both are clean. |
+| 2. Requested reviewer | Both automatic reviewers are clean on the current head | A CODEOWNER requests `@coderabbitai review` (incremental; optional on work-in-progress heads, required on the head being merged). Wait for the review record; a trigger comment is not a review. |
 | 3. Second findings | CodeRabbit reports findings | Verify each against the code. Fix real findings; decline false positives/negatives with evidence. After new commits, request `@coderabbitai review` again (incremental), never `full review`. |
-| 4. Re-check second reviewer | Any second-review fix created a new head | The primary's resolved findings stand — Qodo auto-reviews each head, and once it has reviewed the PR with no open findings, do not manually re-trigger it per head. Request CodeRabbit's incremental review of the new head and proceed until CodeRabbit's check completes clean on that head. Repeat for each new head with CodeRabbit alone. |
-| 5. Merge gate | CodeRabbit clean on the current head; Qodo has a no-open-findings verdict on the current head | All required checks pass, 0 unresolved threads, `mergeStateStatus: CLEAN`, and merge is explicitly authorized. Qodo's automatic review covers each head — a new head does not merge on an older Qodo review alone, so require Qodo's no-open-findings verdict on the current head (reached by its automatic review, never by a manual trigger; a silent Qodo on the current head is "not heard" and needs explicit authorization) alongside CodeRabbit's clean completion on the current head . |
+| 4. Re-check on a new head | Any fix created a new head | The automatic reviewers' resolved findings stand — Qodo and Greptile auto-review each head, and once each has reviewed the PR with no open findings, do not manually re-trigger either. Request CodeRabbit's incremental review of the new head and proceed until its check completes clean on that head. Repeat for each new head with CodeRabbit alone. |
+| 5. Merge gate | CodeRabbit clean on the current head; Qodo and Greptile each have a no-open-findings verdict on the current head | All required checks pass, 0 unresolved threads from any bot, `mergeStateStatus: CLEAN`, and merge is explicitly authorized. Qodo and Greptile auto-review each head — a new head does not merge on an older automatic review alone, so require each bot's no-open-findings verdict on the current head (reached by its automatic review, never by a manual trigger; a silent automatic bot on the current head is "not heard" and needs explicit authorization) alongside CodeRabbit's clean completion on the current head. |
 
 - **False positives are first-class.** A bot recommendation can be stale,
   miscited, or wrong for this repo. Cite the guard, test, or source that
@@ -59,7 +67,23 @@ with file:line evidence, not implemented.
   treat the PR as unreviewed and require explicit authorization before
   merging.
 
+### Head binding per bot
+
+A verdict exists only for the head its bot names. Each bot names it on a
+different surface, and each surface has a decoy.
+
+| Bot | Binding fact | Not evidence |
+|---|---|---|
+| Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
+| Greptile | the `Greptile Review` check-run on the head, the review's head sha, and the open-thread inventory | check `success` alone, a comment's mutable `commit_id` |
+| CodeRabbit | the check-run conclusion on the head and the summary's `up to` sha | a `skipped` check, a rate-limit notice, a `DISMISSED` row |
+
 ### Trigger gate (idempotent, head-bound) — run before every trigger
+
+`python tools/review_state.py <PR>` computes this gate mechanically (each bot's
+head-bound state, open threads, reset estimate, next allowed action); the prose
+below is the contract it implements. Read a disagreement as a bug in one of
+them, not as a choice.
 
 Bot reviews are bound to the commit they reviewed, so triggering is idempotent
 per (bot, head): at most one trigger per bot per head, and never while a review
@@ -116,8 +140,13 @@ way to decide "should I trigger?". Run it before posting any trigger command.
          --jq '.[] | {user: .user.login, commit: .commit_id[0:8], state, body: .body[0:80]}'
        # Pending-trigger guard: comments posted AFTER the head boundary
        # whose body IS the command (starts with it, not a prose mention).
-       # A trigger is pending only; classify as accepted only when a matching
-       # review row or completed check-run for this head also exists:
+       # A trigger is pending only; classify it as accepted only when a
+       # record for the SAME bot exists on this head: for CodeRabbit, a
+       # review row authored by it AND a `CodeRabbit` check-run whose
+       # conclusion is `success`; for Qodo, a review row or summary comment
+       # from its login. A `skipped`, `neutral`, `cancelled` or failed
+       # check-run is not acceptance, and another bot's review row is not
+       # acceptance either:
        gh api "repos/$REPO/issues/<PR>/comments?per_page=100" --paginate \
          --jq ".[] | select(.created_at > \"$HEAD_DATE\") \
                | select(.body | test(\"^(@coderabbitai (full )?review|/agentic_review)([[:space:]]|$)\")) \
@@ -128,10 +157,11 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    | Bot | No review on this head | Review pending | Review completed |
    |---|---|---|---|
    | Qodo (auto-reviews) | wait — it reviews on its own | wait — never trigger over a pending review | do not trigger; triage findings or accept clean |
+   | Greptile (auto-reviews) | wait — it reviews on its own; escalate if no check-run 15 min after the head boundary | wait | do not trigger; triage its threads |
    | `/agentic_review` | trigger ONLY if the PR-wide history shows Qodo has never reviewed (silent) AND no trigger is already pending | do not trigger | do not trigger — head already reviewed |
-   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo's findings are resolved and no request for this head is in flight | do not trigger | trigger after fixes land a NEW head; proceed when its check completes clean |
+   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo's findings are resolved and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
    | `@coderabbitai full review` | not part of the normal flow; a coverage gap escalates to the owner (a second request on one head is still spam) | do not trigger | do not trigger |
-   | CodeRabbit check `skipped` | **No review** — trigger the incremental pass above; `skipped` is never a clean verdict | — | — |
+   | CodeRabbit check `skipped` | **No review.** An unqueued check with no trigger on this head is the normal first state (automatic reviews are off): request the one review. If a trigger was refused with a reset time, retry once at `reset_at` only if the head is unchanged. Otherwise record it and wait for a new head or escalate. `skipped` is never a clean verdict | do not trigger while a request is pending | do not trigger |
 
 4. Spam rules (the reason PR #429 collected five `/agentic_review` posts on one
    head):
@@ -142,21 +172,129 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      trigger response.
    - Never issue two triggers for the same bot in one tool block. Trigger one
      bot, confirm its review record lands (step 2), then consider the next.
-   - Never issue CodeRabbit's trigger before Qodo has reviewed. Qodo-first is
-     the order; a missing Qodo review is "not heard", not a signal to skip to
-     the second bot. Use `/agentic_review` only when Qodo has never reviewed
-     this PR — not merely because the head changed.
-   - Once Qodo has reviewed and its findings are resolved, do not re-trigger
-     it per head. The per-head gate from then on is CodeRabbit: a CODEOWNER
-     requests `@coderabbitai review` (incremental) for new changes, never
-     `full review`, and proceeds when the CodeRabbit check completes clean on
-     the current head.
-   - A trigger comment is not a review. Wait for the review record (the
-     `completed` check-run and the review row on that head). Poll with the
-     step-2 commands; do not re-post to "check" whether it ran.
+   - Never issue CodeRabbit's trigger before Qodo and Greptile have reviewed.
+     Automatic-reviewers-first is the order; a missing automatic review is "not
+     heard", not a signal to skip to CodeRabbit. Use `/agentic_review` only when
+     Qodo has never reviewed this PR, and never trigger Greptile manually while
+     its automatic review is enabled.
+   - Once Qodo and Greptile have reviewed and their findings are resolved, do not
+     re-trigger either per head. The per-head gate from then on is CodeRabbit: a
+     CODEOWNER requests `@coderabbitai review` (incremental) for new changes,
+     never `full review`, and proceeds when the CodeRabbit check completes clean
+     on the current head.
+   - A trigger comment is not a review. Wait for that bot's own record on this
+     head (CodeRabbit: its review row plus a `CodeRabbit` check-run with
+     conclusion `success`; Qodo: a review row or summary comment from its
+     login). A `skipped` check is a rate limit or a refusal, not a review:
+     record it, do not re-trigger on the same head, and escalate or wait for a
+     new head. Poll with the step-2 commands; do not re-post to "check"
+     whether it ran.
    - A silent bot is "not heard," never "clean," and never a reason to
-     re-trigger. If a poll finds no review, escalate; do not spam another
-     trigger.
+     re-trigger. Classify before escalating: (a) trigger present and no
+     check-run for this head - not consumed (author not a CODEOWNER,
+     malformed command, bot down); (b) check-run `success` but no review row -
+     record mismatch; (c) check-run `skipped`/`neutral` - rate limit or
+     refusal; (d) nothing at all - wait one polling window (default 15
+     minutes) first. Only (a)-(c) escalate; (d) waits.
+
+## Follow-up review rounds
+
+The trigger gate above decides *whether* a head may be reviewed. This section
+decides *when a head is worth a review credit* and *which PR spends the next
+one*. CodeRabbit's OSS review cap is shared by every open PR in the repository
+and resets on a rolling window, so a credit spent on an unsettled head is taken
+from another PR.
+
+### Settle rule (a head is final enough when)
+
+All of these hold. The trigger gate is necessary, not sufficient:
+
+1. No commit on the head for 10 minutes, or the round is explicitly closed in
+   the ledger.
+2. CI finished, with the required contexts (`gate`, `CodeQL`) successful. A
+   review of a red head reviews code that will change.
+3. The branch is not behind `master`. Merge or rebase **before** the round,
+   never after: a merge commit invalidates the review and costs the next
+   credit.
+4. Every finding of the previous round has a disposition (thread reply with a
+   fix sha or a reasoned decline). The next pass re-reports anything left
+   undispositioned.
+5. Qodo and Greptile are heard on the head with no finding awaiting a fix.
+
+### Round batching
+
+- One credit per round, one round per batch of fixes: the commits answering
+  one review, pushed together.
+- Fold cheap heads into the next round: a docs tweak, a typo, a rebase earns
+  its own round only when it is the last change before merge.
+- Never rebase or merge between the last review and the merge. If the branch
+  must move, the round restarts.
+- At most one CodeRabbit trigger in flight per PR, and at most two across all
+  open PRs.
+
+### Serialization when PRs compete for the cap
+
+When several PRs are settled, post the next trigger for the highest rank only:
+
+| Rank | Criterion |
+|---|---|
+| 1 | One clean review from merge: required checks green, Qodo clean on the head, 0 unresolved threads, every CodeRabbit thread dispositioned. |
+| 2 | A CodeRabbit record already exists on an earlier head (the second round re-reads only the delta). |
+| 3 | Oldest settled head first (`committed_at`), so no PR starves. |
+
+When you defer a PR, post one line on it naming the PR that holds the next
+credit. The requester's CODEOWNER status is an identity, not a queue slot.
+
+### Rate limits: retry timing
+
+A trigger over the cap is answered with "Next included review available in N
+minutes". The window rolls, so N changes per attempt.
+
+1. `reset_at = reply.created_at + N minutes + 2 minutes`, recorded in UTC.
+   The relative string is not a record.
+2. No trigger before `reset_at`: one inside the window posts another limit
+   comment and no review.
+3. At `reset_at`, retry once, and only if the head is still settled. A
+   rate-limited trigger is not a review request that was served; the one
+   trigger per (bot, head) rule is about reviews, not refusals.
+4. No bot reply and no review record 15 minutes after a retry means
+   `no-response`: record it and stop. Observed: reply in 10 s, review 6-8 min
+   after trigger; some triggers produced no record at all.
+5. A second limit reply replaces `reset_at`; keep the earlier row.
+
+### Review ledger
+
+Every PR carries exactly one ledger comment, delimited by
+`<!-- review-ledger -->`, updated in place (`PATCH issues/comments/<id>`),
+never re-posted. It is the shared record across sessions and hosts. One row per
+(head, bot, attempt), newest first:
+
+```
+<!-- review-ledger -->
+| head | bot | bound | attempt | requested | reply | reset_at | findings | disposition | verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 486de76 | coderabbit | - | 1 | 12-19 01:31Z | 01:31Z rate-limited(45m) | 12-19 02:18Z | - | - | rate-limited |
+| 486de76 | coderabbit | - | 2 | 12-19 02:18Z | 02:18Z rate-limited(50m) | 12-19 03:10Z | - | - | rate-limited |
+| ada47fa | coderabbit | - | 1 | 12-12 19:57Z | 19:56Z check-skipped | - | - | - | check-skipped |
+```
+
+- `bound` is the head the bot's own record names (Qodo's summary line,
+  Greptile's review/check, CodeRabbit's summary `up to`). `bound` different from
+  `head` is a stale row, whatever the verdict says.
+- `attempt` is `1` for the first trigger and `2` for the single retry after a
+  refusal. A retry appends a row; it never overwrites the earlier one.
+- `reply` carries its kind: `completed`, `rate-limited(Nm)`, `no-response`,
+  `check-skipped`.
+- `findings` is `x fixed / y declined / z open`; `disposition` links the round
+  summary.
+- `verdict` is `clean`, `findings`, `carried`, `waiting`, `rate-limited`,
+  `check-skipped`, `no-response` or `superseded`. `superseded` covers a
+  `DISMISSED` review row: a push dismissed it, so it is never a clean verdict.
+- A `skipped` check is "not queued" and is recorded as `check-skipped`, never
+  as a verdict.
+- The pre-merge cross-check requires a `clean` row for the current head from
+  each of Qodo, Greptile and CodeRabbit, or an `authorized-gap` row whose
+  missing fact matches the maintainer authorization recorded in the PR summary.
 
 ## CodeRabbit configuration
 
@@ -184,7 +322,7 @@ while Qodo auto-reviews each head (manual `/agentic_review` only when Qodo has
 never reviewed the PR). Mention `@coderabbitai`
 for follow-up chat. See the [command reference](https://docs.coderabbit.ai/reference/review-commands).
 
-A `CodeRabbit` check reporting `skipping` on a PR is the expected state with
+A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
 review queued. In that state it records that no pass was queued and the review
 waits for the explicit request above; it is not a clean verdict, not a decline,
@@ -431,9 +569,10 @@ Never merge on green CI alone. For the normal merge path, immediately before
 merging a PR, verify: all checks pass (not pending), every review thread
 resolved by the bot after a reply that fixes or declines the finding with
 evidence (never human-resolved to unblock), CodeRabbit clean on the current
-head, and Qodo has a no-open-findings verdict on the current head (Qodo auto-reviews
-each head; do not manually re-trigger it per head — a bot silent on a PR it
-never reviewed is not a clean reviewer), `mergeStateStatus` is `CLEAN`, and
+head, and Qodo and Greptile each have a no-open-findings verdict on the current
+head (both auto-review each head; do not manually re-trigger either per head —
+a bot silent on a PR it never reviewed is not a clean reviewer),
+`mergeStateStatus` is `CLEAN`, and
 the merge is explicitly authorized. A recorded maintainer-authorized bypass is
 the exception to the unresolved-thread check; it does not mark the thread as
 accepted. When enumerating threads, use `gh api graphql`
@@ -488,7 +627,8 @@ merge decision time, on the current head:
    merged code, never for unmerged code.
 4. **Verdict.** Report: checks (all pass, none pending), threads
    (N unresolved, classified), CodeRabbit (clean on this head
-   exception), Qodo (verdict on this head or not heard), `mergeStateStatus`, and the authorization. If
+   exception), Qodo (verdict on this head or not heard), Greptile (verdict on
+   this head or not heard), `mergeStateStatus`, and the authorization. If
    any element is missing, the verdict is "blocked" — name the element, do
    not average past it.
 
