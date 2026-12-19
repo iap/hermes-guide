@@ -97,7 +97,7 @@ CI adds `tools/test_*.py`, citation integrity, install-scan parity, mypy, and ba
 | `hermes guide --json` is one stdout document; no update notice; `/hermes-doctor` stays text | [deep-ops.md](docs/agent/deep-ops.md#the-hermes-guide---json-document-phase-4-contract) |
 | Hooks default to in-process `check_hooks_readonly()` (executes nothing); `--deep` runs `hermes hooks doctor`, which executes approved hooks once; `--fast` wins when both are given | [deep-ops.md](docs/agent/deep-ops.md#read-only-always) |
 | Review threads: enumerate `reviewThreads`, reply with evidence, then let the bot resolve (never resolve one yourself); `isOutdated` is not a fix | [review-ops.md](docs/agent/review-ops.md#reviewer-bot-threads) |
-| Reviewer order: Qodo auto-reviews (never re-triggered per head); CodeRabbit on request by a CODEOWNER — `@coderabbitai review` (incremental), optional on WIP heads but required on the head being merged, then per head until clean | [review-ops.md](docs/agent/review-ops.md#review-sequence) |
+| Reviewer order: Qodo and Greptile auto-review (never re-triggered per head); CodeRabbit on request by a CODEOWNER — `@coderabbitai review` (incremental), optional on WIP heads but required on the head being merged, then per head until clean | [review-ops.md](docs/agent/review-ops.md#review-sequence) |
 | Tone / no emoji / no filler | [CONTRIBUTING.md#tone](CONTRIBUTING.md#tone), `check_doc_style.py` |
 
 Never `git add -A`. Stage named paths. Platform facts: three claim tiers
@@ -279,4 +279,4 @@ fails the check if your table does not match reality.
 
 **NEVER merge on green CI alone.** Follow the complete procedure in [docs/agent/review-ops.md#pre-merge-cross-check](docs/agent/review-ops.md#pre-merge-cross-check).
 
-Key points: Qodo is the automatic primary — post `/agentic_review` only when it has never reviewed the PR, never per head; after Qodo's findings are resolved, a CODEOWNER may request CodeRabbit with `@coderabbitai review` (incremental; optional on WIP heads, required on the head to be merged) and repeats per head until its check completes clean, never resolving threads manually. All required checks passing (not pending), Qodo has no open findings on the current head, `mergeStateStatus: CLEAN`, explicit merge authorization recorded, fresh green CI on fixed head.
+Key points: Qodo and Greptile are automatic — post `/agentic_review` only when Qodo has never reviewed the PR, never per head, and never trigger Greptile manually; after the automatic findings are resolved, a CODEOWNER may request CodeRabbit with `@coderabbitai review` (incremental; optional on WIP heads, required on the head to be merged) and repeats per head until its check completes clean, never resolving threads manually. All required checks passing (not pending), Qodo and Greptile have no open findings on the current head, `mergeStateStatus: CLEAN`, explicit merge authorization recorded, fresh green CI on fixed head.
