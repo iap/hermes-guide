@@ -4183,12 +4183,22 @@ def _builtin_skin_names():
         return None
 
 
+# The TUI colorizer's named ANSI colors (its ansi:<name> switch).
+_ANSI_COLOR_NAMES = frozenset((
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    "blackBright", "redBright", "greenBright", "yellowBright",
+    "blueBright", "magentaBright", "cyanBright", "whiteBright",
+))
+
+
 def _skin_color_ok(value):
-    """A color the TUI colorizer parses: `#rrggbb`, `rgb(r,g,b)`, or `ansi256(n)`."""
+    """A color the TUI colorizer parses: `#rrggbb`, `rgb()`, `ansi256()`, or `ansi:<name>`."""
     if not isinstance(value, str):
         return False
     if _SKIN_HEX_RE.match(value):
         return True
+    if value.startswith("ansi:"):
+        return value[len("ansi:"):] in _ANSI_COLOR_NAMES
     for pattern in (_SKIN_RGB_RE, _SKIN_ANSI_RE):
         match = pattern.match(value)
         if match:
@@ -4207,7 +4217,7 @@ def _plain_skin_name(name):
 
 
 def _skin_color_problems(colors):
-    """Skin color entries no surface can parse (hex, rgb() and ansi256() are accepted)."""
+    """Skin color entries no surface can parse (hex, rgb(), ansi256() and ansi:<name> are accepted)."""
     if colors is None:
         return []
     if not isinstance(colors, dict):

@@ -70,17 +70,19 @@ def main(argv: list[str]) -> int:
         )
         expect("colors omitted", run({"display": {"skin": "branding-only"}}), "healthy")
 
-        # 2b. The TUI parses rgb() and ansi256() too (its own diff defaults use rgb()).
+        # 2b. The TUI parses rgb(), ansi256() and ansi:<name> too (its own diff
+        # defaults use rgb()).
         (skins / "func-colors.yaml").write_text(
             "name: func-colors\ncolors:\n  diff_added: 'rgb(200,255,200)'\n"
-            "  diff_removed_word: 'ansi256(174)'\n",
+            "  diff_removed_word: 'ansi256(174)'\n  ui_tool: 'ansi:red'\n",
             encoding="utf-8",
         )
         expect("rgb/ansi256 colors", run({"display": {"skin": "func-colors"}}), "healthy")
 
-        # 2c. Out-of-range components are not parseable.
+        # 2c. An unknown ansi name and out-of-range components are not parseable.
         (skins / "range.yaml").write_text(
-            "name: range\ncolors:\n  ui_accent: 'rgb(300,0,0)'\n  ui_ok: 'ansi256(999)'\n",
+            "name: range\ncolors:\n  ui_accent: 'rgb(300,0,0)'\n  ui_ok: 'ansi256(999)'\n"
+            "  ui_tool: 'ansi:chartreuse'\n",
             encoding="utf-8",
         )
         expect(
