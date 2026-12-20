@@ -907,6 +907,8 @@ def check_context_budget():
     if enabled and not threshold_valid:
         if threshold_malformed:
             reason = f"compression.threshold {raw_threshold!r} is not a usable ratio in (0, 1]"
+        elif not (math.isfinite(threshold) and 0 < threshold <= 1):
+            reason = f"compression.threshold {threshold!r} is not a usable ratio in (0, 1]"
         elif override_key is not None and not override_usable:
             reason = f"compression.model_thresholds[{override_key!r}] is not a usable ratio in (0, 1]"
         else:

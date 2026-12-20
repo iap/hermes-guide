@@ -169,6 +169,15 @@ def case_global_malformed_not_hidden_by_override(td: Path) -> None:
     assert "compression.threshold" in r["reason"], r
 
 
+def case_broken_reason_names_global_value(td: Path) -> None:
+    """An out-of-range global threshold is named, not the valid override."""
+    cfg = PINNED + "compression:\n  threshold: 1.5\n  model_thresholds:\n    m1: 0.9\n"
+    _, checks = _make_env(td, cfg, CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+    assert "1.5" in r["reason"] and "0.9" not in r["reason"], r
+
+
 def case_malformed_threshold_is_broken(td: Path) -> None:
     """A non-numeric threshold is reported, not silently defaulted."""
     _, checks = _make_env(td, PINNED + "compression:\n  threshold: invalid\n", CACHE_OK)
@@ -364,6 +373,7 @@ def main() -> int:
         case_quoted_override_is_used,
         case_malformed_override_is_broken,
         case_global_malformed_not_hidden_by_override,
+        case_broken_reason_names_global_value,
         case_malformed_threshold_is_broken,
         case_pin_note_without_model_default,
         case_threshold_tokens_shortens_late_trigger,
