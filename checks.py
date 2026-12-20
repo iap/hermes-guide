@@ -758,17 +758,19 @@ def check_context_budget():
     base_url = _text(model.get("base_url"))
     entries = _context_cache_entries(os.path.dirname(path))
     cached = None
+    unattributed = None
     if model_name and entries:
         for key in (f"{model_name}@{base_url.rstrip('/')}", f"{model_name}@{base_url}", f"{model_name}@{base_url.rstrip('/')}/"):
             if key in entries:
                 cached = entries[key]
                 break
         if cached is None and not base_url:
-            # With no model.base_url the live provider URL is unknowable
-            # offline; a single cached entry for this model is unambiguous.
+            # With no model.base_url the active endpoint is unknowable
+            # offline, so a cached entry cannot be attributed to it: surface
+            # it as a note, never as the window.
             matches = [k for k in entries if k.startswith(model_name + "@")]
             if len(matches) == 1:
-                cached = entries[matches[0]]
+                unattributed = (matches[0], entries[matches[0]])
     # Mirrors the resolution order offline: the pin wins, then the cache.
     # Provider metadata and the family default need the live provider.
     window = pin or cached
@@ -793,6 +795,10 @@ def check_context_budget():
     elif pin and cached is None and model_name:
         notes.append(
             f"window {pin:,} is a hand pin with no context_length_cache entry for {model_name}: provider metadata is unverifiable offline"
+        )
+    if unattributed is not None:
+        notes.append(
+            f"cached window {unattributed[1]:,} under {unattributed[0]} is not attributable without model.base_url"
         )
     if max_tokens and window is not None and max_tokens >= window:
         notes.append(
@@ -827,7 +833,7 @@ def check_context_budget():
             "reason": f"compression.threshold {threshold} is outside (0, 1]",
             "detail": notes or None,
         }
-    if threshold_tokens is not None and window is None:
+    if enabled and threshold_tokens is not None and window is None:
         return {
             "id": "CONTEXT_UNRESOLVED",
             "status": "unknown",

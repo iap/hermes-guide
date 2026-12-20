@@ -133,13 +133,23 @@ def case_max_tokens_past_window_is_note(td: Path) -> None:
     assert any("falls back to the whole window" in d for d in r["detail"]), r
 
 
-def case_unique_cache_entry_without_base_url(td: Path) -> None:
-    """No model.base_url: a single cached entry for the model still resolves."""
+def case_unattributed_cache_entry(td: Path) -> None:
+    """No model.base_url: a lone cached entry is surfaced, never trusted."""
     cfg = "model:\n  default: m1\ncompression:\n  threshold_tokens: 200000\n"
     cache = "version: 1\ncontext_lengths:\n  m1@https://openrouter.ai/api/v1: 128000\n"
     _, checks = _make_env(td, cfg, cache)
     r = _run(checks)
+    assert r["status"] == "unknown" and r["id"] == "CONTEXT_UNRESOLVED", r
+    assert any("not attributable" in d for d in r["detail"]), r
+
+
+def case_disabled_compression_stays_informational(td: Path) -> None:
+    """A configured threshold_tokens is unused when compression is disabled."""
+    cfg = "model:\n  default: m1\ncompression:\n  enabled: false\n  threshold_tokens: 200000\n"
+    _, checks = _make_env(td, cfg)
+    r = _run(checks)
     assert r["status"] == "informational", r
+    assert any("compression.enabled is false" in d for d in r["detail"]), r
 
 
 def case_threshold_out_of_range(td: Path) -> None:
@@ -248,7 +258,8 @@ def main() -> int:
         case_default_threshold_is_half,
         case_small_window_floor,
         case_max_tokens_past_window_is_note,
-        case_unique_cache_entry_without_base_url,
+        case_unattributed_cache_entry,
+        case_disabled_compression_stays_informational,
         case_threshold_out_of_range,
         case_threshold_inf_nan_no_crash,
         case_cache_conflict_not_corroboration,
