@@ -332,6 +332,12 @@ jobs:
         if: inputs.run-full-gate
         run: python tools/test_memory_hygiene.py
 
+      - name: Context budget regression test
+        # Shim-loads checks.py with temp homes and config fixtures — no Hermes,
+        # no network.
+        if: inputs.run-full-gate
+        run: python tools/test_context_budget.py
+
       - name: Session health regression test
         # Shim-loads checks.py with fixture logs — no Hermes, no network.
         if: inputs.run-full-gate

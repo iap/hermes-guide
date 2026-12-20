@@ -1,8 +1,8 @@
 name: hermes-guide
 version: 0.10.3
 description: >-
-  Hermes checks across `config`, `mcp`, `skills`, `commands`, `hooks`, `plugins`,
-  `memories`, `sessions`, `storage`, `gateway`, `dashboard`, `update`, and `display`, plus tap playbooks; read-only.
+  Hermes checks across `config`, `context`, `mcp`, `skills`, `commands`, `hooks`, `plugins`,
+  `memories`, `sessions`, `storage`, `gateway`, `dashboard`, `update`, `display`, plus tap playbooks; read-only
 manifest_version: 1
 api_version: 1
 license: MIT

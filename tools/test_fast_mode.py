@@ -64,10 +64,11 @@ def main() -> int:
     # too, so a machine without Hermes can exercise the normal-run recorder.
     checks._hermes_candidates = lambda: ["fixture-hermes"]
     labels = checks.labels()
-    if len(labels) != 13 or "gateway" not in labels or "dashboard" not in labels or "display" not in labels:
-        failures.append(f"expected 13 check labels with gateway/dashboard/display, got {labels}")
-    if len(labels) != 13:
-        failures.append(f"expected 13 check labels, got {labels}")
+    expected = {"gateway", "dashboard", "display", "context"}
+    if len(labels) != 14 or not expected <= set(labels):
+        failures.append(f"expected 14 check labels with {sorted(expected)}, got {labels}")
+    if len(labels) != 14:
+        failures.append(f"expected 14 check labels, got {labels}")
 
     calls: list = []
     lock = threading.Lock()
