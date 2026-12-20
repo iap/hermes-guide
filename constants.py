@@ -196,6 +196,7 @@ CONFIG_PLUGINS_DISABLED = "disabled"
 # drift finding names what to load next (read-only string, no behavior).
 SKILL_FOR_SCOPE = {
     "config": "hermes-configuration-guide",
+    "context": "diagnosing-memory",
     "mcp": "diagnosing-mcp",
     "skills": "diagnosing-skills",
     "commands": "diagnosing-commands",
