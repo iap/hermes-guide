@@ -1,7 +1,7 @@
 ---
 name: diagnosing-sessions
 description: Diagnose Hermes session issues — runaway sessions, loop signatures, context bloat, and session management problems.
-version: 1.0.4
+version: 1.0.5
 metadata:
   hermes:
     tags: [hermes, sessions, troubleshooting]
@@ -90,11 +90,11 @@ hermes --version
   uncorroborated pin is unverifiable offline.
 - Compression fires at `compression.threshold x (context_length - max_tokens)`
   (0.50 by default, raised to at least 0.75 under a 512K window; the result
-  is floored at 64K and capped at 85% of the budget, and a matching
-  `compression.model_thresholds` key overrides the percentage), capped by
-  `compression.threshold_tokens`. Cap it there for long sessions: a 4M-token
-  window with the default threshold compacts only past ~2.09M tokens, which
-  is slow and expensive long before it fires.
+  is floored at 64K, capped at 85% of the budget only when that floor binds,
+  and a matching `compression.model_thresholds` key overrides the
+  percentage), capped by `compression.threshold_tokens`. Cap it there for
+  long sessions: a 4M-token window with the default threshold compacts only
+  past ~2.09M tokens, which is slow and expensive long before it fires.
 - The summary is capped at `min(5% of window, 10000)` tokens and the tail
   budget under the default lean mode is 2.5% of the window (10K-25K);
   `compression.target_ratio` is read only in the legacy tail mode.
