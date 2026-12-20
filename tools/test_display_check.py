@@ -124,6 +124,17 @@ def main(argv: list[str]) -> int:
             if key not in detail:
                 failures.append(f"invalid colors: detail missing {key!r}: {detail}")
 
+        # 3b. An invalid value in a paired overlay is consumed by the TUI too.
+        (skins / "overlay.yaml").write_text(
+            "name: overlay\ncolors:\n  ui_accent: '#61AFEF'\n"
+            "light_colors:\n  ui_accent: not-a-color\n",
+            encoding="utf-8",
+        )
+        r = run({"display": {"skin": "overlay"}})
+        expect("invalid overlay color", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
+        if "light_colors.ui_accent" not in " ".join(r.get("detail") or []):
+            failures.append(f"invalid overlay color: detail does not name the overlay key: {r}")
+
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
         expect(

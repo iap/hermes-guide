@@ -4287,6 +4287,10 @@ def check_display():
                 "detail": user_file,
             }
         problems = _skin_color_problems(data.get("colors"))
+        # The TUI overlays a paired palette on top of `colors`; an invalid value
+        # there is dropped just like an invalid base color.
+        for overlay in ("light_colors", "dark_colors"):
+            problems += [f"{overlay}.{problem}" for problem in _skin_color_problems(data.get(overlay))]
         if problems:
             return {
                 "id": "DISPLAY_SKIN_INVALID_COLORS",

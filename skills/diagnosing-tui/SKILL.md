@@ -1,7 +1,7 @@
 ---
 name: diagnosing-tui
 description: "Diagnose and fix Hermes Agent Node TUI issues (ui-tui Ink app): themes, mouse modes, launch/resume, and rendering on Windows and POSIX. Use for hermes --tui and display.interface: tui."
-version: 1.0.2
+version: 1.0.3
 metadata:
   hermes:
     tags: [hermes, tui, ink, node, windows, troubleshooting, diagnosing]
@@ -144,7 +144,7 @@ finding, not a TUI defect.
 2. **Config schema drift**: `hermes config set` flags `display.mouse_tracking` and `display.details_mode` as unrecognized - they ARE valid TUI keys (documented); values save and are read anyway. Do not delete them.
 3. **ConPTY mouse/selection loss (Windows Terminal)**: Windows Terminal uses ConPTY, which never delivers DEC mouse sequences (confirmed by MSFT maintainer Dustin Howett, microsoft/terminal#376). The TUI's AlternateScreen + mouse tracking swallows the wheel and native text selection. PR #97663 defaults `hermes --tui` to inline mode (primary buffer) on native Windows ConPTY — the same fallback Termux uses. Git Bash/MSYS mintty outside WT is unaffected. Workaround until merge: `HERMES_TUI_INLINE=1`. Opt out with `HERMES_TUI_INLINE=0`. **Additional risk**: microsoft/terminal#19674 documents console mode corruption when mouse tracking + `SetConsoleMode` are combined — no confirmed workaround beyond inline mode.
 4. **Ink inline mode**: `HERMES_TUI_INLINE=1` forces the primary buffer. Use it when AlternateScreen plus mouse tracking breaks wheel or selection. Opt out with `HERMES_TUI_INLINE=0`.
-5. **Washed-out colors**: on WSL, Linux, and macOS, chalk falls back to 256-color when `COLORTERM` is unset; only when the terminal supports truecolor, export `COLORTERM=truecolor` and relaunch. On **native Windows**, `supports-color` derives the level from the OS build (`os.release()`), so Windows 10 build 14931+ already reports truecolor and `COLORTERM` changes nothing — do not chase it there. Do not claim truecolor on a terminal that does not support it.
+5. **Washed-out colors**: on WSL, Linux, and macOS, chalk falls back to 256-color when `COLORTERM` is unset; only when the terminal supports truecolor, export `COLORTERM=truecolor` and relaunch. Apple Terminal is the exception: Hermes strips `COLORTERM` there unless `HERMES_TUI_TRUECOLOR=1` opts in. On **native Windows**, `supports-color` derives the level from the OS build (`os.release()`), so Windows 10 build 14931+ already reports truecolor and `COLORTERM` changes nothing — do not chase it there. Do not claim truecolor on a terminal that does not support it.
 6. **WSL2 differences**: WSL reports `platform === 'linux'`, so mouse sequences do reach the Linux PTY. The ConPTY workaround is for native Windows only. Do not apply it inside WSL.
 
 ## 6. Known upstream issues (check state before re-reporting)
@@ -166,7 +166,7 @@ States verified 2026-10-08. `closed` means fixed or declined upstream — check 
 
 | Symptom | Temporary (until a proper fix) | Permanent |
 |---|---|---|
-| Washed-out colors (#53301, WSL/Linux/macOS) | none needed | Export a truthful `COLORTERM` (e.g. `truecolor`) so chalk stops downgrading to 256-color; native Windows needs nothing |
+| Washed-out colors (#53301, WSL/Linux/macOS) | none needed | Export a truthful `COLORTERM` (e.g. `truecolor`) so chalk stops downgrading to 256-color, except Apple Terminal (stripped unless `HERMES_TUI_TRUECOLOR=1`); native Windows needs nothing |
 | `hermes config set` warns on a TUI key | ignore the notice (the value still saves and is read) | Report upstream if a key the TUI honors stays unrecognized long-term |
 | Mouse wheel dead under Windows Terminal/ConPTY | `HERMES_TUI_INLINE=1` for one run | Keep inline mode on native Windows ConPTY; opt out with `HERMES_TUI_INLINE=0` |
 
@@ -219,4 +219,4 @@ Export `COLORTERM=truecolor` in the shell that launches the TUI (WSL/Linux/macOS
 
 ---
 
-*Facts re-verified 2026-12-20 against the live Windows install (Hermes v2026.9.24) and upstream source at the repo baseline `92967c2ebf5a57ca6434437cf27e85c2d4b020fc` (ui-tui/src/theme.ts, ui-tui/src/lib/themeBoot.ts, ui-tui/packages/hermes-ink/src/ink/components/App.tsx, ui-tui/src/config/env.ts, hermes_cli/skin_engine.py): the TUI probes OSC 11/10, the boot cache persists the answer, and on native Windows supports-color derives truecolor from os.release() so COLORTERM is not the lever there. Prior pass 2026-11-09 at upstream source commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (ui-tui/src/theme.ts, ui-tui/src/app/useMainApp.ts, hermes_cli/main_tui_launch.py, tui_gateway/server.py), upstream docs (installation.md), the issue tracker (TUI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741); Node resolution re-checked 2026-09-29 at `5000e2993` (TUI node resolves through PM; `pm/lock.json` pins Node 26.7.0). Split from diagnosing-cli-tui (#467, #468, #469); classic prompt_toolkit material moved to diagnosing-cli. Re-verify before reuse.*
+*Facts re-verified 2026-12-20 against the live Windows install (Hermes v2026.9.24) and upstream source at the repo baseline `92967c2ebf5a57ca6434437cf27e85c2d4b020fc` (ui-tui/src/theme.ts, ui-tui/src/lib/themeBoot.ts, ui-tui/packages/hermes-ink/src/ink/components/App.tsx, ui-tui/src/config/env.ts, hermes_cli/skin_engine.py): the TUI probes OSC 11/10, the boot cache persists the answer, on native Windows supports-color derives truecolor from os.release() so COLORTERM is not the lever there, and Apple Terminal strips COLORTERM unless HERMES_TUI_TRUECOLOR=1. Prior pass 2026-11-09 at upstream source commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (ui-tui/src/theme.ts, ui-tui/src/app/useMainApp.ts, hermes_cli/main_tui_launch.py, tui_gateway/server.py), upstream docs (installation.md), the issue tracker (TUI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741); Node resolution re-checked 2026-09-29 at `5000e2993` (TUI node resolves through PM; `pm/lock.json` pins Node 26.7.0). Split from diagnosing-cli-tui (#467, #468, #469); classic prompt_toolkit material moved to diagnosing-cli. Re-verify before reuse.*
