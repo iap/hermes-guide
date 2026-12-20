@@ -39,7 +39,7 @@ Sequence it by reachability:
 
 When the subsystem is already named (MCP, hooks, cron, voice, ...), go
 straight to its playbook when installed — `hermes guide <scope>` covers only
-the twelve scopes below; cron and voice, for example, are playbook-only.
+the thirteen scopes below; cron and voice, for example, are playbook-only.
 
 ## Step 1 — baseline before guessing
 
@@ -67,7 +67,7 @@ Run the health check and read its lines:
   retry the flag; the text report carries the same findings.
 - In a session: `/hermes-doctor`, or `/hermes-doctor <scope>`.
 
-Valid scopes: `config`, `mcp`, `skills`, `commands`, `hooks`, `plugins`,
+Valid scopes: `config`, `context`, `mcp`, `skills`, `commands`, `hooks`, `plugins`,
 `memories`, `sessions`, `storage`, `gateway`, `dashboard`, `update`.
 
 The check writes nothing. The `hooks` scope is in-process by default (config,

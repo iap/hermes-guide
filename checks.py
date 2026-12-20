@@ -649,6 +649,135 @@ def check_config_parses():
     return {"status": "healthy", "reason": "config.yaml parses", "detail": path}
 
 
+# --- Context window & compression budget ------------------------------------
+
+def _context_cache_keys(home):
+    """`<model>@<base_url>` keys in the context-length cache (empty on any miss)."""
+    path = os.path.join(home, constants.CONTEXT_LENGTH_CACHE_FILENAME)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except Exception:
+        return set()
+    lengths = data.get("context_lengths") if isinstance(data, dict) else None
+    return set(lengths) if isinstance(lengths, dict) else set()
+
+
+def _positive_int(value):
+    """Coerce a config value to a positive int; None for bools and non-numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if value > 0 else None
+
+
+def _mapping(value):
+    """Narrow a config section to a dict (empty when absent or malformed)."""
+    return value if isinstance(value, dict) else {}
+
+
+def check_context_budget():
+    """Audit the model context window and the compression budget arithmetic.
+
+    Mirrors the resolution order (an explicit `model.context_length` pin wins
+    over provider metadata, the cache, and the family default) and the trigger
+    formula in `agent/context_compressor.py`: `threshold x (window - max_tokens)`,
+    with `compression.threshold_tokens` overriding it. Offline, provider
+    metadata cannot be verified, so an uncorroborated pin is informational,
+    never healthy or broken.
+    """
+    path, data = _read_config()
+    if not path:
+        return {
+            "id": "CONTEXT_UNRESOLVED",
+            "status": "unknown",
+            "reason": "cannot resolve config.yaml",
+            "detail": None,
+        }
+    if data is None:
+        return {
+            "id": "CONTEXT_UNRESOLVED",
+            "status": "unknown",
+            "reason": "config.yaml unreadable or unparsable",
+            "detail": path,
+        }
+    model = _mapping(data.get("model"))
+    compression = _mapping(data.get("compression"))
+    auxiliary = _mapping(data.get("auxiliary"))
+
+    window = _positive_int(model.get("context_length"))
+    max_tokens = _positive_int(model.get("max_tokens")) or 0
+    enabled = compression.get("enabled") is not False
+    raw_threshold = compression.get("threshold")
+    threshold = (
+        float(raw_threshold)
+        if isinstance(raw_threshold, (int, float)) and not isinstance(raw_threshold, bool)
+        else constants.CONTEXT_COMPRESSION_THRESHOLD_DEFAULT
+    )
+    threshold_tokens = _positive_int(compression.get("threshold_tokens"))
+    tail_mode = compression.get("tail_mode") or constants.CONTEXT_TAIL_MODE_DEFAULT
+
+    effective = window - max_tokens if window else None
+    trigger = threshold_tokens or int(effective * threshold) if effective and effective > 0 else None
+
+    notes = []
+    model_name = model.get("default") if isinstance(model.get("default"), str) else ""
+    base_url = model.get("base_url") if isinstance(model.get("base_url"), str) else ""
+    if window is not None and model_name:
+        cache_keys = _context_cache_keys(os.path.dirname(path))
+        wanted = {f"{model_name}@{base_url}", f"{model_name}@{base_url.rstrip('/')}"}
+        if not wanted & cache_keys:
+            notes.append(
+                f"window {window:,} is a hand pin with no context_length_cache entry for {model_name}: provider metadata is unverifiable offline"
+            )
+    if enabled and trigger is not None and trigger > constants.CONTEXT_PRACTICAL_CAP_TOKENS:
+        notes.append(
+            f"compaction does not fire until ~{trigger:,} tokens: set compression.threshold_tokens to cap history cost"
+        )
+    if compression.get("target_ratio") is not None and tail_mode != "legacy":
+        notes.append(
+            f"compression.target_ratio is inert while tail_mode is {tail_mode!r} (read only in the legacy tail branch)"
+        )
+    aux_compression = _mapping(auxiliary.get("compression"))
+    if compression.get("abort_on_summary_failure") is True and (
+        aux_compression.get("provider") in (None, "", "auto") or auxiliary.get("free_only") is True
+    ):
+        notes.append(
+            "abort_on_summary_failure is on while the compression model is auto-picked/free-only: pin auxiliary.compression.provider and .model"
+        )
+    if not enabled:
+        notes.append("compression.enabled is false: long sessions grow until the provider rejects the request")
+
+    if effective is not None and effective <= 0:
+        return {
+            "id": "CONTEXT_THRESHOLD_INVALID",
+            "status": "broken",
+            "reason": f"model.max_tokens ({max_tokens:,}) leaves no room in the {window:,}-token window",
+            "detail": notes or None,
+        }
+    if enabled and not (0 < threshold <= 1):
+        return {
+            "id": "CONTEXT_THRESHOLD_INVALID",
+            "status": "broken",
+            "reason": f"compression.threshold {threshold} is outside (0, 1]",
+            "detail": notes or None,
+        }
+    if enabled and trigger is not None and effective is not None and trigger >= effective:
+        return {
+            "id": "CONTEXT_THRESHOLD_INVALID",
+            "status": "broken",
+            "reason": f"compaction triggers at {trigger:,}, at or past the {effective:,}-token effective window",
+            "detail": notes or None,
+        }
+    if notes:
+        return {"status": "informational", "reason": f"{len(notes)} context-budget note(s)", "detail": notes}
+    if window is not None:
+        reason = f"context budget consistent: {window:,}-token window"
+        if trigger:
+            reason += f", compaction at {trigger:,}"
+        return {"status": "healthy", "reason": reason}
+    return {"status": "healthy", "reason": "no context pin or compression override to audit; Hermes defaults apply"}
+
+
 # --- MCP ------------------------------------------------------------------
 
 def _parse_enabled(value, default=True):
@@ -2919,6 +3048,22 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "tools may silently fall back to defaults."),
         "Run `hermes config path`; if it fails, reinstall the Hermes CLI.",
     ),
+    "CONTEXT_UNRESOLVED": (
+        "context budget unmeasurable",
+        ("The context window and compression budget cannot be audited, so a "
+        "mis-sized window or a compaction that never fires stays invisible."),
+        ("Fix the config path/YAML reported by `hermes guide config`, then "
+        "re-run `hermes guide context`."),
+    ),
+    "CONTEXT_THRESHOLD_INVALID": (
+        "compression budget inconsistent",
+        ("Compaction cannot protect the session: the trigger sits at or past "
+        "the effective window, so requests overflow before history shrinks."),
+        ("Edit `compression.threshold` (0-1) or `compression.threshold_tokens` "
+        "in config.yaml so the trigger leaves room under "
+        "`model.context_length - model.max_tokens`, then re-run "
+        "`hermes guide context`."),
+    ),
     "CONFIG_MISSING": (
         "config file missing",
         ("Hermes runs on built-in defaults; any custom provider, model, or tool "
@@ -4135,6 +4280,7 @@ def check_dashboard():
 
 _CHECKS = [
     ("config", check_config_parses),
+    ("context", check_context_budget),
     ("mcp", check_mcp_servers_shape),
     ("skills", check_skills),
     ("commands", check_commands),

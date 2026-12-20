@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Regression coverage for checks.check_context_budget() (the `context` scope).
+
+Pins the arithmetic that decides when a session compacts and what the guide
+reports about it:
+
+  - a pin corroborated by context_length_cache is healthy; an uncorroborated
+    pin is informational (provider metadata is unverifiable offline)
+  - no pin and no compression overrides is healthy (Hermes defaults apply)
+  - threshold_tokens at/past the effective window, or threshold outside (0, 1],
+    is broken CONTEXT_THRESHOLD_INVALID
+  - a trigger past the practical cap, an inert target_ratio under the default
+    lean tail mode, an auto-picked compression model under
+    abort_on_summary_failure, and disabled compression are informational notes
+  - an unparsable config is unknown CONTEXT_UNRESOLVED
+
+Hermetic: isolated temp homes plus the package shim; no Hermes binary, no
+network.
+
+Run: python3 tools/test_context_budget.py
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _make_env(td: Path, config: str, cache: str | None = None):
+    """Isolated Hermes home + importable package copy; returns (home, checks)."""
+    home = td / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    if cache is not None:
+        (home / "context_length_cache.yaml").write_text(cache, encoding="utf-8")
+    root = td / "libs"
+    pkg = root / "hermes_guide"
+    pkg.mkdir(parents=True, exist_ok=True)
+    for name in ("__init__.py", "checks.py", "constants.py"):
+        shutil.copy(REPO / name, pkg / name)
+    sys.path.insert(0, str(root))
+    import hermes_guide.checks as checks  # noqa: E402
+
+    checks._hermes_home_from_library = lambda: str(home)
+    checks._hermes_config_path = lambda: str(home / "config.yaml")
+    # The run-scoped memo cache is a ContextVar shared by every case in this
+    # process; reset it so each case reads only its own home.
+    checks._cache.set({})
+    return home, checks
+
+
+def _run(checks, scope="context"):
+    return checks.run_all(scope)[scope]
+
+
+PINNED = "model:\n  default: m1\n  base_url: https://api.example/v1\n  context_length: 128000\n  max_tokens: 8192\n"
+CACHE_OK = "version: 1\ncontext_lengths:\n  m1@https://api.example/v1: 128000\n"
+
+
+def case_healthy_corroborated_pin(td: Path) -> None:
+    _, checks = _make_env(td, PINNED, CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "healthy", r
+    assert "128,000-token window" in r["reason"], r
+
+
+def case_pin_uncorroborated(td: Path) -> None:
+    _, checks = _make_env(td, PINNED)
+    r = _run(checks)
+    assert r["status"] == "informational", r
+    assert any("hand pin" in d for d in r["detail"]), r
+
+
+def case_no_pin_defaults(td: Path) -> None:
+    _, checks = _make_env(td, "model:\n  default: m1\n")
+    r = _run(checks)
+    assert r["status"] == "healthy" and "defaults apply" in r["reason"], r
+
+
+def case_threshold_tokens_past_window(td: Path) -> None:
+    _, checks = _make_env(
+        td, PINNED + "compression:\n  threshold_tokens: 200000\n", CACHE_OK
+    )
+    r = _run(checks)
+    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+
+
+def case_threshold_out_of_range(td: Path) -> None:
+    _, checks = _make_env(td, PINNED + "compression:\n  threshold: 1.5\n", CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+
+
+def case_late_compaction(td: Path) -> None:
+    cfg = (
+        "model:\n  default: m1\n  base_url: https://api.example/v1\n"
+        "  context_length: 4194304\n  max_tokens: 8192\n"
+    )
+    cache = "version: 1\ncontext_lengths:\n  m1@https://api.example/v1: 4194304\n"
+    _, checks = _make_env(td, cfg, cache)
+    r = _run(checks)
+    assert r["status"] == "informational", r
+    assert any("does not fire until" in d for d in r["detail"]), r
+
+
+def case_target_ratio_inert(td: Path) -> None:
+    _, checks = _make_env(td, PINNED + "compression:\n  target_ratio: 0.15\n", CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "informational", r
+    assert any("target_ratio is inert" in d for d in r["detail"]), r
+    # With the legacy tail mode it is consulted, so no inert note.
+    _, checks = _make_env(
+        td, PINNED + "compression:\n  target_ratio: 0.15\n  tail_mode: legacy\n", CACHE_OK
+    )
+    r = _run(checks)
+    assert r["status"] == "healthy", r
+
+
+def case_abort_on_summary_failure_auto_model(td: Path) -> None:
+    cfg = (
+        PINNED
+        + "compression:\n  abort_on_summary_failure: true\n"
+        + "auxiliary:\n  compression:\n    provider: auto\n"
+    )
+    _, checks = _make_env(td, cfg, CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "informational", r
+    assert any("abort_on_summary_failure" in d for d in r["detail"]), r
+
+
+def case_compression_disabled(td: Path) -> None:
+    _, checks = _make_env(td, PINNED + "compression:\n  enabled: false\n", CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "informational", r
+    assert any("compression.enabled is false" in d for d in r["detail"]), r
+
+
+def case_unparseable_config(td: Path) -> None:
+    _, checks = _make_env(td, "model: [\n")
+    r = _run(checks)
+    assert r["status"] == "unknown" and r["id"] == "CONTEXT_UNRESOLVED", r
+
+
+def case_registered_in_scope_list(td: Path) -> None:
+    _, checks = _make_env(td, PINNED, CACHE_OK)
+    assert "context" in checks.labels(), checks.labels()
+
+
+def main() -> int:
+    cases = [
+        case_healthy_corroborated_pin,
+        case_pin_uncorroborated,
+        case_no_pin_defaults,
+        case_threshold_tokens_past_window,
+        case_threshold_out_of_range,
+        case_late_compaction,
+        case_target_ratio_inert,
+        case_abort_on_summary_failure_auto_model,
+        case_compression_disabled,
+        case_unparseable_config,
+        case_registered_in_scope_list,
+    ]
+    failed = 0
+    for case in cases:
+        with tempfile.TemporaryDirectory() as raw:
+            try:
+                case(Path(raw))
+                print(f"OK: {case.__name__}")
+            except AssertionError as exc:
+                failed += 1
+                print(f"FAIL: {case.__name__}: {exc}", file=sys.stderr)
+    if failed:
+        print(f"{failed}/{len(cases)} case(s) failed", file=sys.stderr)
+        return 1
+    print(f"OK: {len(cases)} context-budget case(s) passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
