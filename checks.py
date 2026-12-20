@@ -683,6 +683,22 @@ def _text(value):
     return value if isinstance(value, str) else ""
 
 
+def _redact_url(text):
+    """Strip userinfo, query and fragment from the URL embedded in a cache key.
+
+    A base_url can carry credentials (`https://user:token@host/v1?key=...`);
+    the key is printed as a hint, so only scheme, host and path survive.
+    """
+    scheme = text.find("://")
+    if scheme == -1:
+        return text
+    head, url = text[: scheme + 3], text[scheme + 3 :]
+    url = url.split("?", 1)[0].split("#", 1)[0]
+    authority, sep, rest = url.partition("/")
+    authority = authority.rsplit("@", 1)[-1]
+    return head + authority + (sep + rest if sep else "")
+
+
 def _compaction_trigger(window, max_tokens, threshold, cap):
     """Mirror ContextCompressor._compute_threshold_tokens plus the configured cap.
 
@@ -798,7 +814,7 @@ def check_context_budget():
         )
     if unattributed is not None:
         notes.append(
-            f"cached window {unattributed[1]:,} under {unattributed[0]} is not attributable without model.base_url"
+            f"cached window {unattributed[1]:,} under {_redact_url(unattributed[0])} is not attributable without model.base_url"
         )
     if max_tokens and window is not None and max_tokens >= window:
         notes.append(

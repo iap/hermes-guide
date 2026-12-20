@@ -143,6 +143,17 @@ def case_unattributed_cache_entry(td: Path) -> None:
     assert any("not attributable" in d for d in r["detail"]), r
 
 
+def case_cache_key_credentials_redacted(td: Path) -> None:
+    """Userinfo and query credentials in a cache key never reach the report."""
+    cfg = "model:\n  default: m1\ncompression:\n  threshold_tokens: 200000\n"
+    cache = "version: 1\ncontext_lengths:\n  m1@https://user:s3cret@example.invalid/v1?api_key=abc: 128000\n"
+    _, checks = _make_env(td, cfg, cache)
+    r = _run(checks)
+    text = " ".join(str(d) for d in (r.get("detail") or [])) + str(r.get("reason"))
+    assert "example.invalid" in text, r
+    assert "s3cret" not in text and "abc" not in text, r
+
+
 def case_disabled_compression_stays_informational(td: Path) -> None:
     """A configured threshold_tokens is unused when compression is disabled."""
     cfg = "model:\n  default: m1\ncompression:\n  enabled: false\n  threshold_tokens: 200000\n"
@@ -259,6 +270,7 @@ def main() -> int:
         case_small_window_floor,
         case_max_tokens_past_window_is_note,
         case_unattributed_cache_entry,
+        case_cache_key_credentials_redacted,
         case_disabled_compression_stays_informational,
         case_threshold_out_of_range,
         case_threshold_inf_nan_no_crash,
