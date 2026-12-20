@@ -684,9 +684,9 @@ def check_context_budget():
     Mirrors the resolution order (an explicit `model.context_length` pin wins
     over provider metadata, the cache, and the family default) and the trigger
     formula in `agent/context_compressor.py`: `threshold x (window - max_tokens)`,
-    with `compression.threshold_tokens` overriding it. Offline, provider
-    metadata cannot be verified, so an uncorroborated pin is informational,
-    never healthy or broken.
+    capped by `compression.threshold_tokens`. Offline, provider metadata cannot
+    be verified, so an uncorroborated pin is informational, never healthy or
+    broken.
     """
     path, data = _read_config()
     if not path:
@@ -736,11 +736,12 @@ def check_context_budget():
     window = pin or cached
     window_source = "pin" if pin else ("cache" if cached else None)
     effective = window - max_tokens if window else None
-    trigger = (
-        threshold_tokens or int(effective * threshold)
-        if enabled and threshold_valid and effective is not None and effective > 0
-        else None
-    )
+    # `threshold_tokens` is an upper CAP on the ratio trigger, itself clamped
+    # to the context length (agent/context_compressor.py::_apply_threshold_tokens_cap),
+    # never a replacement trigger.
+    trigger = int(effective * threshold) if enabled and threshold_valid and effective is not None and effective > 0 else None
+    if trigger is not None and threshold_tokens is not None:
+        trigger = min(trigger, threshold_tokens)
 
     notes = []
     if pin and cached and pin != cached:
@@ -750,6 +751,10 @@ def check_context_budget():
     elif pin and cached is None and model_name:
         notes.append(
             f"window {pin:,} is a hand pin with no context_length_cache entry for {model_name}: provider metadata is unverifiable offline"
+        )
+    if threshold_tokens is not None and effective is not None and threshold_tokens >= effective:
+        notes.append(
+            f"compression.threshold_tokens ({threshold_tokens:,}) is at/past the effective window: Hermes clamps the cap, so it changes nothing"
         )
     if enabled and trigger is not None and trigger > constants.CONTEXT_PRACTICAL_CAP_TOKENS:
         notes.append(
@@ -781,13 +786,6 @@ def check_context_budget():
             "id": "CONTEXT_THRESHOLD_INVALID",
             "status": "broken",
             "reason": f"compression.threshold {threshold} is outside (0, 1]",
-            "detail": notes or None,
-        }
-    if enabled and trigger is not None and effective is not None and trigger >= effective:
-        return {
-            "id": "CONTEXT_THRESHOLD_INVALID",
-            "status": "broken",
-            "reason": f"compaction triggers at {trigger:,}, at or past the {effective:,}-token effective window",
             "detail": notes or None,
         }
     if threshold_tokens is not None and window is None:
@@ -3086,12 +3084,12 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
     ),
     "CONTEXT_THRESHOLD_INVALID": (
         "compression budget inconsistent",
-        ("Compaction cannot protect the session: the trigger sits at or past "
-        "the effective window, so requests overflow before history shrinks."),
-        ("Lower `model.max_tokens`, correct `model.context_length`, or edit "
-        "`compression.threshold` (0-1) / `compression.threshold_tokens` in "
-        "config.yaml so the trigger leaves room under the effective window, "
-        "then re-run `hermes guide context`."),
+        ("Compaction cannot protect the session: the configured trigger is "
+        "invalid or the window leaves no room for input, so history is not "
+        "shrunk before requests overflow."),
+        ("Lower `model.max_tokens`, correct `model.context_length`, or set "
+        "`compression.threshold` to a value in (0, 1] in config.yaml, then "
+        "re-run `hermes guide context`."),
     ),
     "CONFIG_MISSING": (
         "config file missing",

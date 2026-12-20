@@ -7,8 +7,11 @@ reports about it:
   - a pin corroborated by context_length_cache is healthy; an uncorroborated
     pin is informational (provider metadata is unverifiable offline)
   - no pin and no compression overrides is healthy (Hermes defaults apply)
-  - threshold_tokens at/past the effective window, or threshold outside (0, 1],
-    is broken CONTEXT_THRESHOLD_INVALID
+  - threshold outside (0, 1] (including YAML .inf/.nan) is broken
+    CONTEXT_THRESHOLD_INVALID, and threshold_tokens with no resolvable window
+    is unknown CONTEXT_UNRESOLVED
+  - threshold_tokens only CAPS the ratio trigger (never replaces it), so a cap
+    past the window is an informational no-op note, not a broken budget
   - a trigger past the practical cap, an inert target_ratio under the default
     lean tail mode, an auto-picked compression model under
     abort_on_summary_failure, and disabled compression are informational notes
@@ -81,12 +84,28 @@ def case_no_pin_defaults(td: Path) -> None:
     assert r["status"] == "healthy" and "defaults apply" in r["reason"], r
 
 
-def case_threshold_tokens_past_window(td: Path) -> None:
+def case_threshold_tokens_is_a_cap(td: Path) -> None:
+    """threshold_tokens only lowers the trigger; past the window it is a no-op note."""
     _, checks = _make_env(
         td, PINNED + "compression:\n  threshold_tokens: 200000\n", CACHE_OK
     )
     r = _run(checks)
-    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+    assert r["status"] == "informational", r
+    assert any("clamps the cap" in d for d in r["detail"]), r
+
+
+def case_threshold_tokens_shortens_late_trigger(td: Path) -> None:
+    """A sane cap silences the late-compaction note on a huge window."""
+    cfg = (
+        "model:\n  default: m1\n  base_url: https://api.example/v1\n"
+        "  context_length: 4194304\n  max_tokens: 8192\n"
+        "compression:\n  threshold_tokens: 200000\n"
+    )
+    cache = "version: 1\ncontext_lengths:\n  m1@https://api.example/v1: 4194304\n"
+    _, checks = _make_env(td, cfg, cache)
+    r = _run(checks)
+    assert r["status"] == "healthy", r
+    assert "compaction at 200,000" in r["reason"], r
 
 
 def case_threshold_out_of_range(td: Path) -> None:
@@ -118,7 +137,8 @@ def case_cache_resolves_window(td: Path) -> None:
     cache = "version: 1\ncontext_lengths:\n  m1@https://api.example/v1: 128000\n"
     _, checks = _make_env(td, cfg, cache)
     r = _run(checks)
-    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+    assert r["status"] == "informational", r
+    assert any("clamps the cap" in d for d in r["detail"]), r
 
 
 def case_threshold_tokens_unresolved(td: Path) -> None:
@@ -189,7 +209,8 @@ def main() -> int:
         case_healthy_corroborated_pin,
         case_pin_uncorroborated,
         case_no_pin_defaults,
-        case_threshold_tokens_past_window,
+        case_threshold_tokens_is_a_cap,
+        case_threshold_tokens_shortens_late_trigger,
         case_threshold_out_of_range,
         case_threshold_inf_nan_no_crash,
         case_cache_conflict_not_corroboration,
