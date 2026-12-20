@@ -95,6 +95,40 @@ def case_threshold_out_of_range(td: Path) -> None:
     assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
 
 
+def case_threshold_inf_nan_no_crash(td: Path) -> None:
+    """YAML `.inf`/`.nan` parse as floats; the check must report, not raise."""
+    for value in (".inf", ".nan"):
+        _, checks = _make_env(td, PINNED + f"compression:\n  threshold: {value}\n", CACHE_OK)
+        r = _run(checks)
+        assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", (value, r)
+
+
+def case_cache_conflict_not_corroboration(td: Path) -> None:
+    """A cache entry with a different count must not read as corroboration."""
+    cache = "version: 1\ncontext_lengths:\n  m1@https://api.example/v1: 64000\n"
+    _, checks = _make_env(td, PINNED, cache)
+    r = _run(checks)
+    assert r["status"] == "informational", r
+    assert any("disagrees with the cached 64,000" in d for d in r["detail"]), r
+
+
+def case_cache_resolves_window(td: Path) -> None:
+    """No pin: the cached window still lets the budget be checked."""
+    cfg = "model:\n  default: m1\n  base_url: https://api.example/v1\n" + "compression:\n  threshold_tokens: 200000\n"
+    cache = "version: 1\ncontext_lengths:\n  m1@https://api.example/v1: 128000\n"
+    _, checks = _make_env(td, cfg, cache)
+    r = _run(checks)
+    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+
+
+def case_threshold_tokens_unresolved(td: Path) -> None:
+    """threshold_tokens with no resolvable window is unknown, not healthy."""
+    cfg = "model:\n  default: m1\ncompression:\n  threshold_tokens: 200000\n"
+    _, checks = _make_env(td, cfg)
+    r = _run(checks)
+    assert r["status"] == "unknown" and r["id"] == "CONTEXT_UNRESOLVED", r
+
+
 def case_late_compaction(td: Path) -> None:
     cfg = (
         "model:\n  default: m1\n  base_url: https://api.example/v1\n"
@@ -157,6 +191,10 @@ def main() -> int:
         case_no_pin_defaults,
         case_threshold_tokens_past_window,
         case_threshold_out_of_range,
+        case_threshold_inf_nan_no_crash,
+        case_cache_conflict_not_corroboration,
+        case_cache_resolves_window,
+        case_threshold_tokens_unresolved,
         case_late_compaction,
         case_target_ratio_inert,
         case_abort_on_summary_failure_auto_model,

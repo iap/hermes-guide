@@ -29,6 +29,7 @@ import datetime
 import importlib
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -651,23 +652,25 @@ def check_config_parses():
 
 # --- Context window & compression budget ------------------------------------
 
-def _context_cache_keys(home):
-    """`<model>@<base_url>` keys in the context-length cache (empty on any miss)."""
-    path = os.path.join(home, constants.CONTEXT_LENGTH_CACHE_FILENAME)
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-    except Exception:
-        return set()
-    lengths = data.get("context_lengths") if isinstance(data, dict) else None
-    return set(lengths) if isinstance(lengths, dict) else set()
-
-
 def _positive_int(value):
     """Coerce a config value to a positive int; None for bools and non-numbers."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return int(value) if value > 0 else None
+
+
+def _context_cache_entries(home):
+    """`<model>@<base_url>` -> cached token count (empty on any miss)."""
+    path = os.path.join(home, constants.CONTEXT_LENGTH_CACHE_FILENAME)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except Exception:
+        return {}
+    lengths = data.get("context_lengths") if isinstance(data, dict) else None
+    if not isinstance(lengths, dict):
+        return {}
+    return {k: _positive_int(v) for k, v in lengths.items() if isinstance(k, str) and _positive_int(v)}
 
 
 def _mapping(value):
@@ -704,7 +707,7 @@ def check_context_budget():
     compression = _mapping(data.get("compression"))
     auxiliary = _mapping(data.get("auxiliary"))
 
-    window = _positive_int(model.get("context_length"))
+    pin = _positive_int(model.get("context_length"))
     max_tokens = _positive_int(model.get("max_tokens")) or 0
     enabled = compression.get("enabled") is not False
     raw_threshold = compression.get("threshold")
@@ -713,22 +716,41 @@ def check_context_budget():
         if isinstance(raw_threshold, (int, float)) and not isinstance(raw_threshold, bool)
         else constants.CONTEXT_COMPRESSION_THRESHOLD_DEFAULT
     )
+    # .inf/.nan parse from YAML as floats; neither is a usable threshold and
+    # int(effective * threshold) would raise, so validate before converting.
+    threshold_valid = math.isfinite(threshold) and 0 < threshold <= 1
     threshold_tokens = _positive_int(compression.get("threshold_tokens"))
     tail_mode = compression.get("tail_mode") or constants.CONTEXT_TAIL_MODE_DEFAULT
 
-    effective = window - max_tokens if window else None
-    trigger = threshold_tokens or int(effective * threshold) if effective and effective > 0 else None
-
-    notes = []
     model_name = model.get("default") if isinstance(model.get("default"), str) else ""
     base_url = model.get("base_url") if isinstance(model.get("base_url"), str) else ""
-    if window is not None and model_name:
-        cache_keys = _context_cache_keys(os.path.dirname(path))
-        wanted = {f"{model_name}@{base_url}", f"{model_name}@{base_url.rstrip('/')}"}
-        if not wanted & cache_keys:
-            notes.append(
-                f"window {window:,} is a hand pin with no context_length_cache entry for {model_name}: provider metadata is unverifiable offline"
-            )
+    entries = _context_cache_entries(os.path.dirname(path))
+    cached = None
+    if model_name:
+        for key in (f"{model_name}@{base_url}", f"{model_name}@{base_url.rstrip('/')}"):
+            if key in entries:
+                cached = entries[key]
+                break
+    # Mirrors the resolution order offline: the pin wins, then the cache.
+    # Provider metadata and the family default need the live provider.
+    window = pin or cached
+    window_source = "pin" if pin else ("cache" if cached else None)
+    effective = window - max_tokens if window else None
+    trigger = (
+        threshold_tokens or int(effective * threshold)
+        if enabled and threshold_valid and effective is not None and effective > 0
+        else None
+    )
+
+    notes = []
+    if pin and cached and pin != cached:
+        notes.append(
+            f"window pin {pin:,} disagrees with the cached {cached:,}: Hermes uses the pin, but the cache records what the provider reported"
+        )
+    elif pin and cached is None and model_name:
+        notes.append(
+            f"window {pin:,} is a hand pin with no context_length_cache entry for {model_name}: provider metadata is unverifiable offline"
+        )
     if enabled and trigger is not None and trigger > constants.CONTEXT_PRACTICAL_CAP_TOKENS:
         notes.append(
             f"compaction does not fire until ~{trigger:,} tokens: set compression.threshold_tokens to cap history cost"
@@ -754,7 +776,7 @@ def check_context_budget():
             "reason": f"model.max_tokens ({max_tokens:,}) leaves no room in the {window:,}-token window",
             "detail": notes or None,
         }
-    if enabled and not (0 < threshold <= 1):
+    if enabled and not threshold_valid:
         return {
             "id": "CONTEXT_THRESHOLD_INVALID",
             "status": "broken",
@@ -768,14 +790,21 @@ def check_context_budget():
             "reason": f"compaction triggers at {trigger:,}, at or past the {effective:,}-token effective window",
             "detail": notes or None,
         }
+    if threshold_tokens is not None and window is None:
+        return {
+            "id": "CONTEXT_UNRESOLVED",
+            "status": "unknown",
+            "reason": "compression.threshold_tokens is set but the context window cannot be resolved offline",
+            "detail": notes or ["no model.context_length pin and no context_length_cache entry for the default model"],
+        }
     if notes:
         return {"status": "informational", "reason": f"{len(notes)} context-budget note(s)", "detail": notes}
     if window is not None:
-        reason = f"context budget consistent: {window:,}-token window"
+        reason = f"context budget consistent: {window:,}-token window ({window_source})"
         if trigger:
             reason += f", compaction at {trigger:,}"
         return {"status": "healthy", "reason": reason}
-    return {"status": "healthy", "reason": "no context pin or compression override to audit; Hermes defaults apply"}
+    return {"status": "healthy", "reason": "no context window or compression override to audit; Hermes defaults apply"}
 
 
 # --- MCP ------------------------------------------------------------------
@@ -3059,10 +3088,10 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "compression budget inconsistent",
         ("Compaction cannot protect the session: the trigger sits at or past "
         "the effective window, so requests overflow before history shrinks."),
-        ("Edit `compression.threshold` (0-1) or `compression.threshold_tokens` "
-        "in config.yaml so the trigger leaves room under "
-        "`model.context_length - model.max_tokens`, then re-run "
-        "`hermes guide context`."),
+        ("Lower `model.max_tokens`, correct `model.context_length`, or edit "
+        "`compression.threshold` (0-1) / `compression.threshold_tokens` in "
+        "config.yaml so the trigger leaves room under the effective window, "
+        "then re-run `hermes guide context`."),
     ),
     "CONFIG_MISSING": (
         "config file missing",

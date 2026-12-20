@@ -1,7 +1,7 @@
 ---
 name: diagnosing-sessions
 description: Diagnose Hermes session issues — runaway sessions, loop signatures, context bloat, and session management problems.
-version: 1.0.2
+version: 1.0.3
 metadata:
   hermes:
     tags: [hermes, sessions, troubleshooting]
@@ -83,6 +83,20 @@ hermes --version
 - Start a new session for new topics
 - Use `/compact` if available
 - Reduce tool output verbosity
+- Budget check: `hermes guide context` audits the window and compression
+  arithmetic (`hermes-guide`). The window resolves as an explicit
+  `model.context_length` pin, then provider metadata, then
+  `context_length_cache.yaml`, then the family default / 256K fallback; an
+  uncorroborated pin is unverifiable offline.
+- Compression fires at `compression.threshold x (context_length - max_tokens)`
+  (0.7 by default) unless `compression.threshold_tokens` is set. Cap it there
+  for long sessions: a 4M-token window with the default threshold compacts
+  only past ~2.9M tokens, which is slow and expensive long before it fires.
+- The summary is capped at `min(5% of window, 10000)` tokens and the tail
+  budget under the default lean mode is 2.5% of the window (10K-25K);
+  `compression.target_ratio` is read only in the legacy tail mode.
+- Pin `auxiliary.compression.provider` / `.model` if `abort_on_summary_failure`
+  is on, instead of letting a free-only auto pick summarize.
 - See `diagnosing-host-pressure` for OOM-related slowdowns
 
 ## 3. Verification
@@ -118,4 +132,4 @@ Fail: session health check flags runaway — start fresh session and split work.
 - `diagnosing-storage` — disk and database issues
 - `hermes-disk-housekeeping` — cleanup procedures
 
-*Facts re-verified 2026-10-31 against upstream source at commit `cedf4a3d78675283fa93e4e6ea2d6212bf414667`: `hermes_cli/checks.py` (check_session_health), `hermes_constants.py` (get_hermes_home). Re-verify before reuse.*
+*Facts re-verified 2026-10-31 against upstream source at commit `cedf4a3d78675283fa93e4e6ea2d6212bf414667`: `hermes_cli/checks.py` (check_session_health), `hermes_constants.py` (get_hermes_home). Context-budget section added 2026-12-20 from the installed source (v0.23.2+63.gd61cb27): `agent/model_metadata.py` (resolution order), `agent/context_compressor.py` (trigger formula, summary cap, lean tail), `hermes_cli/config_defaults.py` (tail-mode default). Re-verify before reuse.*
