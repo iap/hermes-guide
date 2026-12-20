@@ -1,7 +1,7 @@
 ---
 name: diagnosing-tui
 description: "Diagnose and fix Hermes Agent Node TUI issues (ui-tui Ink app): themes, mouse modes, launch/resume, and rendering on Windows and POSIX. Use for hermes --tui and display.interface: tui."
-version: 1.0.0
+version: 1.0.1
 metadata:
   hermes:
     tags: [hermes, tui, ink, node, windows, troubleshooting, diagnosing]
@@ -100,12 +100,29 @@ Light/dark detection order (upstream `ui-tui/src/theme.ts`, verified 2026-09-14)
 3. `HERMES_TUI_BACKGROUND` — 3- or 6-digit hex (with or without `#`); luminance decides.
 4. `COLORFGBG` last field (XFCE / rxvt / Terminal.app profiles).
 5. `TERM_PROGRAM` light-default allow-list (currently `Apple_Terminal`).
-   Anything undecidable stays **dark**. There is **no OSC 11 probe** — the hex env var is named `HERMES_TUI_BACKGROUND` so a future OSC 11 client could feed it, nothing more. Note `hermes_cli/tips.py` advertises `HERMES_TUI_THEME=light|dark|<hex>`, which the TUI code does not implement; trust the code, and set hex via `HERMES_TUI_BACKGROUND`.)
+
+   Anything undecidable stays **dark**. The TUI also probes the terminal at
+   startup: OSC 11 (background) and OSC 10 (foreground) are queried, and a
+   trusted answer is cached into `HERMES_TUI_BACKGROUND`; the chain above is
+   the manual override, not the only source. The last resolved background and
+   theme are persisted to `$HERMES_HOME/tui-theme-boot.json`, so the first
+   frame of the next launch matches the previous session instead of flashing
+   through the default. Note `hermes_cli/tips.py` advertises
+   `HERMES_TUI_THEME=light|dark|<hex>`, which the TUI code does not implement;
+   trust the code, and set hex via `HERMES_TUI_BACKGROUND`.
 
 Skins: the TUI builds its palette from skins (`ui-tui/src/theme.ts`), but the
 file-level checks — `display.skin`, `$HERMES_HOME/skins/<name>.yaml`, UTF-8
 without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 §4. Route a skin that does not apply there.
+
+Before rendering, the TUI adapts the skin to the measured background: display
+tones have a 1.45:1 floor and semantic tones 2.2:1 (the floors live in
+`ui-tui/src/theme.ts`). They are deliberately low so authored pastels survive,
+which means a skin can be "working" and still hard to read. Measure the
+resolved palette against the real background before calling a dim render a
+bug; a palette that clears the floors but sits near them is a skin-quality
+finding, not a TUI defect.
 
 ## 4. Build, install, and resize
 
@@ -126,7 +143,7 @@ without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 2. **Config schema drift**: `hermes config set` flags `display.mouse_tracking` and `display.details_mode` as unrecognized - they ARE valid TUI keys (documented); values save and are read anyway. Do not delete them.
 3. **ConPTY mouse/selection loss (Windows Terminal)**: Windows Terminal uses ConPTY, which never delivers DEC mouse sequences (confirmed by MSFT maintainer Dustin Howett, microsoft/terminal#376). The TUI's AlternateScreen + mouse tracking swallows the wheel and native text selection. PR #97663 defaults `hermes --tui` to inline mode (primary buffer) on native Windows ConPTY — the same fallback Termux uses. Git Bash/MSYS mintty outside WT is unaffected. Workaround until merge: `HERMES_TUI_INLINE=1`. Opt out with `HERMES_TUI_INLINE=0`. **Additional risk**: microsoft/terminal#19674 documents console mode corruption when mouse tracking + `SetConsoleMode` are combined — no confirmed workaround beyond inline mode.
 4. **Ink inline mode**: `HERMES_TUI_INLINE=1` forces the primary buffer. Use it when AlternateScreen plus mouse tracking breaks wheel or selection. Opt out with `HERMES_TUI_INLINE=0`.
-5. **Washed-out colors**: chalk falls back to 256-color when `COLORTERM` is unset. Only when the terminal supports truecolor, set it and relaunch (PowerShell: `$env:COLORTERM="truecolor"; hermes --tui`). Do not claim truecolor on a terminal that does not support it.
+5. **Washed-out colors**: on WSL, Linux, and macOS, chalk falls back to 256-color when `COLORTERM` is unset; only when the terminal supports truecolor, export `COLORTERM=truecolor` and relaunch. On **native Windows**, `supports-color` derives the level from the OS build (`os.release()`), so Windows 10 build 14931+ already reports truecolor and `COLORTERM` changes nothing — do not chase it there. Do not claim truecolor on a terminal that does not support it.
 6. **WSL2 differences**: WSL reports `platform === 'linux'`, so mouse sequences do reach the Linux PTY. The ConPTY workaround is for native Windows only. Do not apply it inside WSL.
 
 ## 6. Known upstream issues (check state before re-reporting)
@@ -138,7 +155,7 @@ States verified 2026-10-08. `closed` means fixed or declined upstream — check 
 | #25418 | — | closed (not planned) | Terminal resize corrupts TUI layout (Ghostty, iTerm2, ...) — tracked by #24164 |
 | #19216 | — | closed | TUI: resize causes infinite scroll/render loop (flicker, duplicated status bar) |
 | #12130 | — | open | TUI v2 feature-parity gaps vs the classic CLI (overlays, slash commands, @ refs) |
-| #53301 | #53346 | open | TUI pet colors washed out on WSL/Windows Terminal — **cause is chalk falling back to 256-color when `COLORTERM` is unset** (not a Kitty-graphics issue; fix the env, e.g. `COLORTERM=truecolor`) |
+| #53301 | #53346 | open | TUI pet colors washed out on WSL/Windows Terminal — **cause is chalk falling back to 256-color when `COLORTERM` is unset** (not a Kitty-graphics issue; fix the env, e.g. `COLORTERM=truecolor`). WSL/Linux only: native Windows derives truecolor from the OS build |
 | #37637 | — | closed | `/usage` silent in CLI/TUI (worked via Telegram) |
 | #86571 | #97663 | open (PR) | TUI mouse wheel + selection fail under Windows Terminal/ConPTY — fix: default inline mode on native Windows ConPTY |
 | #96372 | #96410 | open (PR) | TUI chat history clears on terminal resize — fix: stable row keys independent of `cols` |
@@ -148,7 +165,7 @@ States verified 2026-10-08. `closed` means fixed or declined upstream — check 
 
 | Symptom | Temporary (until a proper fix) | Permanent |
 |---|---|---|
-| Washed-out colors (#53301) | none needed | Export a truthful `COLORTERM` (e.g. `truecolor`) so chalk stops downgrading to 256-color |
+| Washed-out colors (#53301, WSL/Linux/macOS) | none needed | Export a truthful `COLORTERM` (e.g. `truecolor`) so chalk stops downgrading to 256-color; native Windows needs nothing |
 | `hermes config set` warns on a TUI key | ignore the notice (the value still saves and is read) | Report upstream if a key the TUI honors stays unrecognized long-term |
 | Mouse wheel dead under Windows Terminal/ConPTY | `HERMES_TUI_INLINE=1` for one run | Keep inline mode on native Windows ConPTY; opt out with `HERMES_TUI_INLINE=0` |
 
@@ -184,15 +201,15 @@ exits, do not expect a prompt.
 This skill diagnoses modern Node TUI issues — themes, mouse modes, launch/resume, and rendering. When you run the diagnostic workflow, present findings in the standard format below.
 
 ### Summary
-Your TUI shows washed-out colors because `COLORTERM` is unset and chalk falls back to 256-color. Setting a truthful `COLORTERM` fixes the readability.
+Your TUI shows washed-out colors under WSL/Linux because `COLORTERM` is unset and chalk falls back to 256-color. Exporting a truthful `COLORTERM` fixes the readability.
 
 ### Findings
 | Severity | What | Evidence |
 |---|---|---|
-| LOW | Washed-out colors on Windows Terminal | `COLORTERM` is unset; chalk falls back to 256-color (issue #53301) |
+| LOW | Washed-out colors on WSL/Windows Terminal | `COLORTERM` is unset; chalk falls back to 256-color (issue #53301) |
 
 ### Recommended Fix
-Exit the running TUI, set `COLORTERM=truecolor` in the launch environment — only when the terminal actually supports truecolor, never claiming a capability it lacks — then restart the TUI so the new process receives it.
+Export `COLORTERM=truecolor` in the shell that launches the TUI (WSL/Linux/macOS) — only when the terminal actually supports truecolor, never claiming a capability it lacks — then restart the TUI so the new process receives it. Native Windows needs no change: `supports-color` already derives truecolor from the OS build.
 
 ### References
 - `$HERMES_HOME/config.yaml` — the `display:` block
@@ -201,4 +218,4 @@ Exit the running TUI, set `COLORTERM=truecolor` in the launch environment — on
 
 ---
 
-*Facts re-verified 2026-11-09 against upstream source at commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (ui-tui/src/theme.ts, ui-tui/src/app/useMainApp.ts, hermes_cli/main_tui_launch.py, tui_gateway/server.py), upstream docs (installation.md), the issue tracker (TUI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741); Node resolution re-checked 2026-09-29 at `5000e2993` (TUI node resolves through PM; `pm/lock.json` pins Node 26.7.0). Split from diagnosing-cli-tui (#467, #468, #469); classic prompt_toolkit material moved to diagnosing-cli. Re-verify before reuse.*
+*Facts re-verified 2026-12-20 against the live Windows install (Hermes v2026.9.24) and upstream source at the repo baseline `92967c2ebf5a57ca6434437cf27e85c2d4b020fc` (ui-tui/src/theme.ts, ui-tui/src/lib/themeBoot.ts, ui-tui/packages/hermes-ink/src/ink/components/App.tsx, ui-tui/src/config/env.ts, hermes_cli/skin_engine.py): the TUI probes OSC 11/10, the boot cache persists the answer, and on native Windows supports-color derives truecolor from os.release() so COLORTERM is not the lever there. Prior pass 2026-11-09 at upstream source commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (ui-tui/src/theme.ts, ui-tui/src/app/useMainApp.ts, hermes_cli/main_tui_launch.py, tui_gateway/server.py), upstream docs (installation.md), the issue tracker (TUI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741); Node resolution re-checked 2026-09-29 at `5000e2993` (TUI node resolves through PM; `pm/lock.json` pins Node 26.7.0). Split from diagnosing-cli-tui (#467, #468, #469); classic prompt_toolkit material moved to diagnosing-cli. Re-verify before reuse.*

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Regression test: the display check must flag only unusable skins.
+
+`display.skin` fails silently upstream: a typo, an unparseable YAML file, or a
+color that is not `#rrggbb` all fall back to the `default` skin (or the
+terminal default) with no error on any surface. This check is the only place
+that reports it, so it must not invent findings for a valid skin either.
+
+Follows the same source-copy import trick as tools/test_mcp_shape.py: the repo
+dir is hyphenated ("hermes-guide") so it cannot be imported as a package
+directly; copy the sources into a valid package name first.
+
+Usage:
+    python tools/test_display_check.py
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def main(argv: list[str]) -> int:
+    failures: list[str] = []
+
+    with tempfile.TemporaryDirectory() as td:
+        pkg = Path(td) / "hermes_guide"
+        pkg.mkdir()
+        for name in ("__init__.py", "checks.py", "constants.py"):
+            shutil.copy(REPO / name, pkg / name)
+        sys.path.insert(0, td)
+
+        import hermes_guide.checks as checks
+
+        home = Path(td) / "home"
+        skins = home / "skins"
+        skins.mkdir(parents=True)
+
+        def run(config, builtin=("default", "slate")):
+            checks._hermes_home = lambda: str(home)
+            checks._read_config = lambda: (str(home / "config.yaml"), config)
+            checks._builtin_skin_names = (
+                (lambda: set(builtin)) if builtin is not None else (lambda: None)
+            )
+            return checks.check_display()
+
+        def expect(name, result, status, finding=None):
+            if result["status"] != status:
+                failures.append(
+                    f"{name}: status {result['status']!r}, expected {status!r}: {result}"
+                )
+            if finding is not None and result.get("id") != finding:
+                failures.append(
+                    f"{name}: id {result.get('id')!r}, expected {finding!r}: {result}"
+                )
+
+        # 1. A valid user skin is healthy.
+        (skins / "mine.yaml").write_text(
+            "name: mine\ncolors:\n  ui_accent: '#61AFEF'\n", encoding="utf-8"
+        )
+        expect("valid user skin", run({"display": {"skin": "mine"}}), "healthy")
+
+        # 2. A colors block with no section at all inherits the default palette.
+        (skins / "branding-only.yaml").write_text(
+            "name: branding-only\nbranding:\n  agent_name: Mine\n", encoding="utf-8"
+        )
+        expect("colors omitted", run({"display": {"skin": "branding-only"}}), "healthy")
+
+        # 2b. The TUI parses rgb() and ansi256() too (its own diff defaults use rgb()).
+        (skins / "func-colors.yaml").write_text(
+            "name: func-colors\ncolors:\n  diff_added: 'rgb(200,255,200)'\n"
+            "  diff_removed_word: 'ansi256(174)'\n",
+            encoding="utf-8",
+        )
+        expect("rgb/ansi256 colors", run({"display": {"skin": "func-colors"}}), "healthy")
+
+        # 2c. Out-of-range components are not parseable.
+        (skins / "range.yaml").write_text(
+            "name: range\ncolors:\n  ui_accent: 'rgb(300,0,0)'\n  ui_ok: 'ansi256(999)'\n",
+            encoding="utf-8",
+        )
+        expect(
+            "out-of-range colors",
+            run({"display": {"skin": "range"}}),
+            "broken",
+            "DISPLAY_SKIN_INVALID_COLORS",
+        )
+
+        # 3. Non-hex colors are flagged, and every offender is named.
+        (skins / "bad.yaml").write_text(
+            "name: bad\ncolors:\n  ui_accent: red\n  banner_text: '#12345'\n",
+            encoding="utf-8",
+        )
+        r = run({"display": {"skin": "bad"}})
+        expect("invalid colors", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
+        detail = " ".join(r.get("detail") or [])
+        for key in ("ui_accent", "banner_text"):
+            if key not in detail:
+                failures.append(f"invalid colors: detail missing {key!r}: {detail}")
+
+        # 4. An unparseable skin falls back upstream; it must be broken here.
+        (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
+        expect(
+            "unparseable skin",
+            run({"display": {"skin": "broken"}}),
+            "broken",
+            "DISPLAY_SKIN_UNREADABLE",
+        )
+
+        # 5. The loader requires a `name`; a file without one is silently ignored.
+        (skins / "noname.yaml").write_text(
+            "colors:\n  ui_accent: '#61AFEF'\n", encoding="utf-8"
+        )
+        expect(
+            "missing name",
+            run({"display": {"skin": "noname"}}),
+            "broken",
+            "DISPLAY_SKIN_UNREADABLE",
+        )
+
+        # 6. A name that is neither a user file nor a built-in is a silent fallback.
+        r = run({"display": {"skin": "typo"}})
+        expect("missing skin", r, "broken", "DISPLAY_SKIN_MISSING")
+        if "slate" not in (r.get("detail") or ""):
+            failures.append(f"missing skin: detail does not list available skins: {r}")
+
+        # 7. Without the skin engine the answer is unknown, never a guessed verdict.
+        expect(
+            "engine unavailable",
+            run({"display": {"skin": "typo"}}, builtin=None),
+            "unknown",
+            "DISPLAY_SKIN_UNVERIFIED",
+        )
+
+        # 8. `default` always exists, even with no skins directory entry.
+        expect("default skin", run({"display": {}}), "healthy")
+
+        # 9. An unreadable config is unknown, not healthy.
+        expect("config unreadable", run(None), "unknown", "CONFIG_UNREADABLE")
+
+    if failures:
+        print("display check regression FAILED:", file=sys.stderr)
+        for failure in failures:
+            print(f"  - {failure}", file=sys.stderr)
+        return 1
+    print("display check regression OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

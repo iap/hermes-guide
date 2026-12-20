@@ -3224,6 +3224,34 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "https://github.com/NousResearch/hermes-agent <home>/hermes-agent`), "
         "then re-run `hermes guide dashboard`."),
     ),
+    "DISPLAY_SKIN_MISSING": (
+        "configured skin missing",
+        ("Hermes silently falls back to the default skin, so the look set in "
+        "`display.skin` is not applied anywhere."),
+        ("Run `hermes skin list` and activate an existing skin with `hermes "
+        "skin use <name>`, then re-run `hermes guide display`."),
+    ),
+    "DISPLAY_SKIN_UNREADABLE": (
+        "skin file unreadable",
+        ("The skin cannot be loaded, so Hermes falls back to the default look "
+        "and every color in the file is ignored."),
+        ("Fix the YAML at the reported path (it must be a mapping with a "
+        "`name`), or delete it, then re-run `hermes guide display`."),
+    ),
+    "DISPLAY_SKIN_INVALID_COLORS": (
+        "skin colors invalid",
+        ("A color no surface can parse is dropped, so parts of the skin "
+        "silently render in the terminal default."),
+        ("Replace the listed values with `#rrggbb` hex (or an `rgb()` / "
+        "`ansi256()` color), then re-run `hermes guide display`."),
+    ),
+    "DISPLAY_SKIN_UNVERIFIED": (
+        "skin resolution unverified",
+        ("Whether `display.skin` names a real skin could not be checked, so a "
+        "typo may be silently falling back to the default look."),
+        ("Run `hermes skin list` and confirm the configured name appears, or "
+        "activate one with `hermes skin use <name>`."),
+    ),
 }
 
 _FINDING_STATUSES = ("broken", "unknown")
@@ -3993,6 +4021,130 @@ def check_dashboard():
     }
 
 
+# --- display --------------------------------------------------------------
+
+_SKIN_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_SKIN_RGB_RE = re.compile(r"^rgb\(\s?(\d{1,3}),\s?(\d{1,3}),\s?(\d{1,3})\s?\)$")
+_SKIN_ANSI_RE = re.compile(r"^ansi256\(\s?(\d{1,3})\s?\)$")
+
+
+def _builtin_skin_names():
+    """Built-in skin names, or None when the skin engine cannot be consulted."""
+    try:
+        from hermes_cli.skin_engine import list_skins  # type: ignore[import-not-found]
+        return {entry["name"] for entry in list_skins() if entry.get("source") == "builtin"}
+    except Exception:
+        return None
+
+
+def _skin_color_ok(value):
+    """A color the TUI colorizer parses: `#rrggbb`, `rgb(r,g,b)`, or `ansi256(n)`."""
+    if not isinstance(value, str):
+        return False
+    if _SKIN_HEX_RE.match(value):
+        return True
+    for pattern in (_SKIN_RGB_RE, _SKIN_ANSI_RE):
+        match = pattern.match(value)
+        if match:
+            return all(0 <= int(part) <= 255 for part in match.groups())
+    return False
+
+
+def _skin_color_problems(colors):
+    """Skin color entries no surface can parse (hex, rgb() and ansi256() are accepted)."""
+    if colors is None:
+        return []
+    if not isinstance(colors, dict):
+        return ["colors is not a mapping"]
+    return [
+        f"{key}={value!r}"
+        for key, value in sorted(colors.items())
+        if not _skin_color_ok(value)
+    ]
+
+
+def check_display():
+    """Audit the display skin: the configured name resolves and its YAML is usable.
+
+    `display.skin` is applied silently: a typo, or a skin file that fails to
+    parse, falls back to the `default` skin with no error on any surface, and
+    `hermes doctor` does not inspect skins at all.
+    """
+    home = _hermes_home()
+    if not home:
+        return {
+            "id": "HOME_UNRESOLVED",
+            "status": "unknown",
+            "reason": "cannot resolve $HERMES_HOME",
+            "detail": None,
+        }
+    path, config = _read_config()
+    if path is None:
+        return {
+            "id": "CONFIG_PATH_UNRESOLVED",
+            "status": "unknown",
+            "reason": "`hermes config path` failed",
+            "detail": None,
+        }
+    if not isinstance(config, dict):
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "config.yaml could not be read as a mapping",
+            "detail": path,
+        }
+    display = config.get("display")
+    display = display if isinstance(display, dict) else {}
+    raw = display.get("skin")
+    skin = raw.strip() if isinstance(raw, str) and raw.strip() else "default"
+    user_file = os.path.join(home, "skins", f"{skin}.yaml")
+    if os.path.isfile(user_file):
+        try:
+            with open(user_file, "r", encoding="utf-8-sig") as handle:
+                data = yaml.safe_load(handle)
+        except Exception as exc:  # health: any parse failure loads the default skin
+            return {
+                "id": "DISPLAY_SKIN_UNREADABLE",
+                "status": "broken",
+                "reason": f"skin {skin!r} does not parse ({type(exc).__name__})",
+                "detail": user_file,
+            }
+        if not isinstance(data, dict) or not data.get("name"):
+            return {
+                "id": "DISPLAY_SKIN_UNREADABLE",
+                "status": "broken",
+                "reason": f"skin {skin!r} is not a mapping with a `name`",
+                "detail": user_file,
+            }
+        problems = _skin_color_problems(data.get("colors"))
+        if problems:
+            return {
+                "id": "DISPLAY_SKIN_INVALID_COLORS",
+                "status": "broken",
+                "reason": f"skin {skin!r} has unparsable color values",
+                "detail": problems,
+            }
+        return {"status": "healthy", "reason": f"skin {skin!r} loads", "detail": user_file}
+    if skin == "default":
+        return {"status": "healthy", "reason": "skin 'default' is built in", "detail": None}
+    builtin = _builtin_skin_names()
+    if builtin is None:
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} is not a user file and the built-in list is unavailable",
+            "detail": os.path.join(home, "skins"),
+        }
+    if skin not in builtin:
+        return {
+            "id": "DISPLAY_SKIN_MISSING",
+            "status": "broken",
+            "reason": f"display.skin names {skin!r}, which is not a built-in or user skin",
+            "detail": ", ".join(sorted(builtin)),
+        }
+    return {"status": "healthy", "reason": f"skin {skin!r} is built in", "detail": None}
+
+
 # --- runner ---------------------------------------------------------------
 
 _CHECKS = [
@@ -4021,6 +4173,9 @@ _CHECKS = [
     # logs/agent.log) — "gateway_health" is longer than the surface; the
     # function keeps the longer name for grep-ability.
     ("gateway", check_gateway_health),
+    # Label is "display" (the display skin surface: display.skin and its
+    # $HERMES_HOME/skins/<name>.yaml file) — one label per user-facing surface.
+    ("display", check_display),
 ]
 
 def check_plugin_update():

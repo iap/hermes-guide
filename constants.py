@@ -197,6 +197,7 @@ SKILL_FOR_SCOPE = {
     "dashboard": "diagnosing-runtime",
     "update": "diagnosing-update",
     "gateway": "diagnosing-gateway",
+    "display": "diagnosing-tui",
 }
 
 # Near-duplicate detection budget: entries beyond this count skip the pairwise
