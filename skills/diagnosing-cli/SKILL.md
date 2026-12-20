@@ -88,8 +88,7 @@ method calls `connection.call`
 `future.result`. The send itself is `connection.call("subagent.list", timeout=5)`.
 
 Track this path by symbol, not by line number. Every number here belongs to
-the fixed snapshot `900453ec` (not the moving
-`.github/upstream-drift.baseline` pin), and upstream moves them between
+the fixed snapshot `900453ec` (not a moving upstream pin), and upstream moves them between
 releases: at that snapshot `hermes_cli/cli_subagent_monitor.py:83` is
 `def refresh` and `:85` is its `subagent_rows` call, while a later revision puts
 that same `def` at line 80 and the call at 82. Read the numbers as pointers into

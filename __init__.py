@@ -330,6 +330,12 @@ def _version_check() -> str | None:
     return None
 
 
+# Only the skills check's details are install hints: safe for a log record.
+# Other scopes carry user content (memory excerpts, session titles, paths).
+_DETAIL_LOG_SCOPES = frozenset({"skills"})
+_BOUNDARY_DETAIL_LIMIT = 10
+
+
 def _proactive_check(**_kwargs):
     """Run drift checks at a session boundary; log findings (observer-only).
 
@@ -342,14 +348,22 @@ def _proactive_check(**_kwargs):
         status = r.get("status")
         skill = checks.constants.SKILL_FOR_SCOPE.get(label, "diagnosing-triage")
         if status == "broken":
+            # Details can carry paths or memory text; the explicit guide
+            # command prints them on request.
             logger.warning("hermes-guide [%s] broken: %s", label, r.get("reason"))
-            detail = r.get("detail")
-            if isinstance(detail, list):
-                for d in detail:
-                    logger.warning("    - %s", d)
             logger.warning("    -> load %s; confirm with `hermes guide %s`", skill, label)
         elif status == "informational":
             logger.info("hermes-guide [%s] note: %s", label, r.get("reason"))
+            detail = r.get("detail")
+            if label in _DETAIL_LOG_SCOPES and isinstance(detail, list):
+                # The skills detail starts with the skills directory path;
+                # only the install hints are safe for a log record.
+                hints = [d for d in detail if d.startswith("hermes ")]
+                for d in hints[:_BOUNDARY_DETAIL_LIMIT]:
+                    logger.info("    - %s", d)
+                omitted = len(hints) - _BOUNDARY_DETAIL_LIMIT
+                if omitted > 0:
+                    logger.info("    - ... and %d more (run `hermes guide %s`)", omitted, label)
             logger.info("    -> load %s; confirm with `hermes guide %s`", skill, label)
         elif status == "unknown":
             # Unknown is not healthy: the check determined nothing (home

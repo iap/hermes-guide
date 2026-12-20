@@ -53,6 +53,12 @@ def main() -> int:
     for g in expected_gates:
         if g not in r.stdout:
             failures.append(f"--list missing expected gate: {g}")
+    # Paths must be the real ones: the scanner-hygiene gate lives under tests/
+    # and the descriptive slow-tier entry is not a script under tools/.
+    if "tests/check_scanner_hygiene.py" not in r.stdout:
+        failures.append("--list did not resolve check_scanner_hygiene.py to tests/")
+    if "tools/tools/" in r.stdout:
+        failures.append("--list double-prefixed a path with tools/tools/")
 
     # --quick should exit 0 (counts + provenance only)
     r = run(["--quick"])
