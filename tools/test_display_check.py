@@ -64,6 +64,12 @@ def main(argv: list[str]) -> int:
         )
         expect("valid user skin", run({"display": {"skin": "mine"}}), "healthy")
 
+        # 1b. Upstream accepts a mapping that merely HAS `name`; an empty name loads.
+        (skins / "empty-name.yaml").write_text(
+            "name: ''\ncolors:\n  ui_accent: '#61AFEF'\n", encoding="utf-8"
+        )
+        expect("empty name still loads", run({"display": {"skin": "empty-name"}}), "healthy")
+
         # 2. A colors block with no section at all inherits the default palette.
         (skins / "branding-only.yaml").write_text(
             "name: branding-only\nbranding:\n  agent_name: Mine\n", encoding="utf-8"

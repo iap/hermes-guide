@@ -1,7 +1,7 @@
 ---
 name: diagnosing-tui
 description: "Diagnose and fix Hermes Agent Node TUI issues (ui-tui Ink app): themes, mouse modes, launch/resume, and rendering on Windows and POSIX. Use for hermes --tui and display.interface: tui."
-version: 1.0.3
+version: 1.0.4
 metadata:
   hermes:
     tags: [hermes, tui, ink, node, windows, troubleshooting, diagnosing]
@@ -116,14 +116,17 @@ file-level checks — `display.skin`, `$HERMES_HOME/skins/<name>.yaml`, UTF-8
 without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 §4. Route a skin that does not apply there.
 
-Before rendering, the TUI adapts the skin to the measured background: on dark
-backgrounds display tones have a 1.45:1 floor and semantic tones 2.2:1; on
-light backgrounds the floors are 1.18:1 and 1.6:1 (they live in
-`ui-tui/src/theme.ts`). They are deliberately low so authored pastels survive,
-which means a skin can be "working" and still hard to read. Measure the
-resolved palette against the real background before calling a dim render a
-bug; a palette that clears the floors but sits near them is a skin-quality
-finding, not a TUI defect.
+Before rendering, the TUI adapts the skin to the background it measured (or
+assumed when the OSC 11/10 probe went unanswered): on dark backgrounds display
+tones have a 1.45:1 floor and semantic tones 2.2:1; on light backgrounds the
+floors are 1.18:1 and 1.6:1 (they live in `ui-tui/src/theme.ts`). ANSI-limited
+light Apple Terminal is the exception: it keeps its bespoke ansi256
+normalization instead of background adaptation, so the floors do not describe
+that path. They are deliberately low so authored pastels survive, which means a
+skin can be "working" and still hard to read. Measure the resolved palette
+against the real background before calling a dim render a bug; a palette that
+clears the floors but sits near them is a skin-quality finding, not a TUI
+defect.
 
 ## 4. Build, install, and resize
 
@@ -210,7 +213,7 @@ Your TUI shows washed-out colors under WSL/Linux because `COLORTERM` is unset an
 | LOW | Washed-out colors on WSL/Windows Terminal | `COLORTERM` is unset; chalk falls back to 256-color (issue #53301) |
 
 ### Recommended Fix
-Export `COLORTERM=truecolor` in the shell that launches the TUI (WSL/Linux/macOS) — only when the terminal actually supports truecolor, never claiming a capability it lacks — then restart the TUI so the new process receives it. Native Windows needs no change: `supports-color` already derives truecolor from the OS build.
+Export `COLORTERM=truecolor` in the shell that launches the TUI (WSL/Linux/macOS) — plus `HERMES_TUI_TRUECOLOR=1` on Apple Terminal, which otherwise strips it — only when the terminal actually supports truecolor, never claiming a capability it lacks, then restart the TUI so the new process receives it. Native Windows needs no change: `supports-color` already derives truecolor from the OS build.
 
 ### References
 - `$HERMES_HOME/config.yaml` — the `display:` block

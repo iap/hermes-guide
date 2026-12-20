@@ -4593,7 +4593,9 @@ def check_display():
                 "reason": f"skin {skin!r} does not parse ({type(exc).__name__})",
                 "detail": user_file,
             }
-        if not isinstance(data, dict) or not data.get("name"):
+        # Upstream's loader accepts any mapping that has the key (`"name" in data`);
+        # an empty name still loads, so do not require it to be truthy.
+        if not isinstance(data, dict) or "name" not in data:
             return {
                 "id": "DISPLAY_SKIN_UNREADABLE",
                 "status": "broken",
