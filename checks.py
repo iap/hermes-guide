@@ -711,9 +711,11 @@ def _redact_url(text):
 def _effective_threshold(model_name, provider, overrides, default):
     """Mirror agent/context_compressor.py::resolve_model_threshold.
 
+    agent_init builds the map with ``float(v)`` per entry, so a non-numeric
+    value fails initialization upstream; here it marks the override unusable.
     Keys are model-name substrings, optionally ``<provider>:<substr>`` scoped;
-    the longest matching key wins, scope breaking ties. Returns
-    ``(threshold, matched_key_or_None)``.
+    the longest matching key wins, ties broken by key comparison. Returns
+    ``(threshold, matched_key_or_None, usable)``.
     """
     best = None
     for key in overrides:
@@ -724,14 +726,18 @@ def _effective_threshold(model_name, provider, overrides, default):
             rank = (len(substr), 1) if scope.strip().lower() == provider and substr in model_name else None
         else:
             rank = (len(key), 0) if key in model_name else None
-        if rank is not None and (best is None or rank > best[0]):
-            best = (rank, key)
+        if rank is None:
+            continue
+        candidate = (rank, key)
+        if best is None or candidate > best:
+            best = candidate
     if best is None:
-        return default, None
+        return default, None, True
     try:
-        return float(overrides[best[1]]), best[1]
+        value = float(overrides[best[1]])
     except (TypeError, ValueError):
-        return default, best[1]
+        return default, best[1], False
+    return value, best[1], math.isfinite(value) and 0 < value <= 1
 
 
 def _compaction_trigger(window, max_tokens, threshold, cap):
@@ -814,12 +820,15 @@ def check_context_budget():
     provider = _text(model.get("provider")).strip().lower()
     effective_threshold = threshold
     override_key = None
+    override_usable = True
     if model_name:
-        effective_threshold, override_key = _effective_threshold(
+        effective_threshold, override_key, override_usable = _effective_threshold(
             model_name, provider, _mapping(compression.get("model_thresholds")), threshold
         )
     if override_key is not None:
-        threshold_valid = math.isfinite(effective_threshold) and 0 < effective_threshold <= 1
+        # A matching override never hides a malformed global value: Hermes
+        # floats the global threshold before applying any override.
+        threshold_valid = threshold_valid and override_usable
     entries = _context_cache_entries(os.path.dirname(path))
     cached = None
     unattributed = None
@@ -896,11 +905,16 @@ def check_context_budget():
         notes.append("compression.enabled is false: long sessions grow until the provider rejects the request")
 
     if enabled and not threshold_valid:
-        shown = raw_threshold if threshold_malformed else effective_threshold
+        if threshold_malformed:
+            reason = f"compression.threshold {raw_threshold!r} is not a usable ratio in (0, 1]"
+        elif override_key is not None and not override_usable:
+            reason = f"compression.model_thresholds[{override_key!r}] is not a usable ratio in (0, 1]"
+        else:
+            reason = f"compression.threshold {effective_threshold!r} is not a usable ratio in (0, 1]"
         return {
             "id": "CONTEXT_THRESHOLD_INVALID",
             "status": "broken",
-            "reason": f"compression.threshold {shown!r} is not a usable ratio in (0, 1]",
+            "reason": reason,
             "detail": notes or None,
         }
     if enabled and threshold_tokens is not None and window is None:

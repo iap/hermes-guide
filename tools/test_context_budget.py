@@ -132,6 +132,43 @@ def case_model_thresholds_override(td: Path) -> None:
     assert any("model_thresholds" in d and "effective 0.9" in d for d in r["detail"]), r
 
 
+def case_equal_ranked_overrides_break_by_key(td: Path) -> None:
+    """Equal-length keys resolve like Hermes: the greater key wins."""
+    cfg = (
+        "model:\n  default: claude-sonnet\n  base_url: https://api.example/v1\n  context_length: 200000\n"
+        "compression:\n  model_thresholds:\n    claude: 0.25\n    sonnet: 0.8\n"
+    )
+    _, checks = _make_env(td, cfg)
+    r = _run(checks)
+    assert any("'sonnet'" in d and "effective 0.8" in d for d in (r.get("detail") or [])), r
+
+
+def case_quoted_override_is_used(td: Path) -> None:
+    """A quoted numeric override applies, as agent_init's float(v) accepts it."""
+    cfg = PINNED + 'compression:\n  model_thresholds:\n    m1: "0.9"\n'
+    _, checks = _make_env(td, cfg, CACHE_OK)
+    r = _run(checks)
+    assert any("effective 0.9" in d for d in (r.get("detail") or [])), r
+
+
+def case_malformed_override_is_broken(td: Path) -> None:
+    """A non-numeric override fails initialization upstream; report it."""
+    cfg = PINNED + "compression:\n  model_thresholds:\n    m1: invalid\n"
+    _, checks = _make_env(td, cfg, CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+    assert "model_thresholds" in r["reason"], r
+
+
+def case_global_malformed_not_hidden_by_override(td: Path) -> None:
+    """A valid override never masks a malformed global threshold."""
+    cfg = PINNED + "compression:\n  threshold: invalid\n  model_thresholds:\n    m1: 0.9\n"
+    _, checks = _make_env(td, cfg, CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "broken" and r["id"] == "CONTEXT_THRESHOLD_INVALID", r
+    assert "compression.threshold" in r["reason"], r
+
+
 def case_malformed_threshold_is_broken(td: Path) -> None:
     """A non-numeric threshold is reported, not silently defaulted."""
     _, checks = _make_env(td, PINNED + "compression:\n  threshold: invalid\n", CACHE_OK)
@@ -323,6 +360,10 @@ def main() -> int:
         case_quoted_integer_settings_accepted,
         case_context_length_inf_no_crash,
         case_model_thresholds_override,
+        case_equal_ranked_overrides_break_by_key,
+        case_quoted_override_is_used,
+        case_malformed_override_is_broken,
+        case_global_malformed_not_hidden_by_override,
         case_malformed_threshold_is_broken,
         case_pin_note_without_model_default,
         case_threshold_tokens_shortens_late_trigger,
