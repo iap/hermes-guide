@@ -16,6 +16,16 @@ __all__ = [
     "CONFIG_PLUGINS_DISABLED",
     "CONFIG_PLUGINS_ENABLED",
     "CONFIG_PLUGINS_SECTION",
+    "CONTEXT_COMPRESSION_THRESHOLD_DEFAULT",
+    "CONTEXT_LENGTH_CACHE_FILENAME",
+    "CONTEXT_MINIMUM_TOKENS",
+    "CONTEXT_PRACTICAL_CAP_TOKENS",
+    "CONTEXT_SMALL_WINDOW_LIMIT",
+    "CONTEXT_SMALL_WINDOW_THRESHOLD",
+    "CONTEXT_SUMMARY_CEILING_TOKENS",
+    "CONTEXT_SUMMARY_RATIO",
+    "CONTEXT_TAIL_MODE_DEFAULT",
+    "CONTEXT_TRIGGER_CAP_RATIO",
     "CREDENTIAL_POOL_CUSTOM_PREFIX",
     "CREDENTIAL_POOL_SIBLING_START",
     "FOREIGN_MCP_KEYS",
@@ -190,6 +200,7 @@ CONFIG_PLUGINS_DISABLED = "disabled"
 # drift finding names what to load next (read-only string, no behavior).
 SKILL_FOR_SCOPE = {
     "config": "hermes-configuration-guide",
+    "context": "diagnosing-sessions",
     "mcp": "diagnosing-mcp",
     "skills": "diagnosing-skills",
     "commands": "diagnosing-commands",
@@ -223,3 +234,21 @@ GATEWAY_STATE_FILENAME = "gateway_state.json"
 UPDATE_TAIL_PENDING_FILENAME = "source-completion-pending"
 UPDATE_TAIL_ATTEMPTS_FILENAME = "source-completion-attempts"
 UPDATE_TAIL_MAX_ATTEMPTS = 6
+
+# Context window and compression budget (agent/context_compressor.py,
+# agent/model_metadata.py). The threshold default, summary budget and lean
+# tail mode decide when a session compacts and how much continuity survives;
+# update these when upstream changes them.
+CONTEXT_LENGTH_CACHE_FILENAME = "context_length_cache.yaml"
+CONTEXT_COMPRESSION_THRESHOLD_DEFAULT = 0.50
+CONTEXT_SMALL_WINDOW_LIMIT = 512_000
+CONTEXT_SMALL_WINDOW_THRESHOLD = 0.75
+CONTEXT_MINIMUM_TOKENS = 64_000
+CONTEXT_TRIGGER_CAP_RATIO = 0.85
+CONTEXT_SUMMARY_RATIO = 0.05
+CONTEXT_SUMMARY_CEILING_TOKENS = 10000
+CONTEXT_TAIL_MODE_DEFAULT = "lean"
+
+# Guide-side heuristic, not an upstream value: past ~1M tokens of history a
+# request is slow and expensive on every turn, long before quality shows it.
+CONTEXT_PRACTICAL_CAP_TOKENS = 1_000_000
