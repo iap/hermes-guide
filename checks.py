@@ -3281,6 +3281,14 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         ("Replace the listed values with `#rrggbb` hex (or an `rgb()` / "
         "`ansi256()` color), then re-run `hermes guide display`."),
     ),
+    "DISPLAY_SKIN_NAME_INVALID": (
+        "skin name invalid",
+        ("A name with path separators or a drive letter can resolve outside "
+        "$HERMES_HOME/skins, so the active skin is not what the skins "
+        "directory lists."),
+        ("Run `hermes skin list` and activate a plain skin name with `hermes "
+        "skin use <name>`, then re-run `hermes guide display`."),
+    ),
     "DISPLAY_SKIN_UNVERIFIED": (
         "skin resolution unverified",
         ("Whether `display.skin` names a real skin could not be checked, so a "
@@ -4188,17 +4196,31 @@ def _skin_color_ok(value):
     return False
 
 
+def _plain_skin_name(name):
+    """True when `name` is a bare file stem, so the join stays inside skins/."""
+    return (
+        bool(name)
+        and name not in (".", "..")
+        and os.path.basename(name) == name
+        and "\\" not in name  # POSIX basename does not split a Windows separator
+    )
+
+
 def _skin_color_problems(colors):
     """Skin color entries no surface can parse (hex, rgb() and ansi256() are accepted)."""
     if colors is None:
         return []
     if not isinstance(colors, dict):
         return ["colors is not a mapping"]
-    return [
-        f"{key}={value!r}"
-        for key, value in sorted(colors.items())
-        if not _skin_color_ok(value)
-    ]
+    problems = []
+    # Sort on str(): a YAML mapping may mix string keys with int/bool/null, and
+    # sorted() on the raw keys raises TypeError before any value is checked.
+    for key, value in sorted(colors.items(), key=lambda item: str(item[0])):
+        if not isinstance(key, str):
+            problems.append(f"{key!r}={value!r} (key is not a string)")
+        elif not _skin_color_ok(value):
+            problems.append(f"{key}={value!r}")
+    return problems
 
 
 def check_display():
@@ -4235,6 +4257,16 @@ def check_display():
     display = display if isinstance(display, dict) else {}
     raw = display.get("skin")
     skin = raw.strip() if isinstance(raw, str) and raw.strip() else "default"
+    if not _plain_skin_name(skin):
+        # Never follow a name outside $HERMES_HOME/skins: the check quotes what
+        # it reads back in its report, so a path-like name would leak an
+        # unrelated YAML file's contents into text/JSON output.
+        return {
+            "id": "DISPLAY_SKIN_NAME_INVALID",
+            "status": "broken",
+            "reason": f"display.skin {skin!r} is not a plain skin name",
+            "detail": os.path.join(home, "skins"),
+        }
     user_file = os.path.join(home, "skins", f"{skin}.yaml")
     if os.path.isfile(user_file):
         try:

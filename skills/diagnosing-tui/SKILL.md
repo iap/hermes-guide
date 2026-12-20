@@ -1,7 +1,7 @@
 ---
 name: diagnosing-tui
 description: "Diagnose and fix Hermes Agent Node TUI issues (ui-tui Ink app): themes, mouse modes, launch/resume, and rendering on Windows and POSIX. Use for hermes --tui and display.interface: tui."
-version: 1.0.1
+version: 1.0.2
 metadata:
   hermes:
     tags: [hermes, tui, ink, node, windows, troubleshooting, diagnosing]
@@ -116,8 +116,9 @@ file-level checks — `display.skin`, `$HERMES_HOME/skins/<name>.yaml`, UTF-8
 without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 §4. Route a skin that does not apply there.
 
-Before rendering, the TUI adapts the skin to the measured background: display
-tones have a 1.45:1 floor and semantic tones 2.2:1 (the floors live in
+Before rendering, the TUI adapts the skin to the measured background: on dark
+backgrounds display tones have a 1.45:1 floor and semantic tones 2.2:1; on
+light backgrounds the floors are 1.18:1 and 1.6:1 (they live in
 `ui-tui/src/theme.ts`). They are deliberately low so authored pastels survive,
 which means a skin can be "working" and still hard to read. Measure the
 resolved palette against the real background before calling a dim render a

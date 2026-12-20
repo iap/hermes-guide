@@ -90,6 +90,28 @@ def main(argv: list[str]) -> int:
             "DISPLAY_SKIN_INVALID_COLORS",
         )
 
+        # 2d. Mixed key types are reported, never a TypeError/CHECK_CRASHED.
+        (skins / "numeric-key.yaml").write_text(
+            "name: numeric-key\ncolors:\n  1: '#ffffff'\n  ui_accent: '#61AFEF'\n",
+            encoding="utf-8",
+        )
+        r = run({"display": {"skin": "numeric-key"}})
+        expect("numeric color key", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
+        if "key is not a string" not in " ".join(r.get("detail") or []):
+            failures.append(f"numeric color key: detail does not name the bad key: {r}")
+
+        # 2e. A path-like name must never be followed outside the skins dir:
+        # the check quotes what it reads, so that would leak another YAML file.
+        outside = home / "outside.yaml"
+        outside.write_text(
+            "name: outside\ncolors:\n  ui_accent: not-a-color\n", encoding="utf-8"
+        )
+        for name in ("../outside", outside.with_suffix("").as_posix()):
+            r = run({"display": {"skin": name}})
+            expect(f"path-like name {name!r}", r, "broken", "DISPLAY_SKIN_NAME_INVALID")
+            if "not-a-color" in str(r.get("detail")):
+                failures.append(f"path-like name {name!r}: read outside skins/: {r}")
+
         # 3. Non-hex colors are flagged, and every offender is named.
         (skins / "bad.yaml").write_text(
             "name: bad\ncolors:\n  ui_accent: red\n  banner_text: '#12345'\n",
