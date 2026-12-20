@@ -678,6 +678,38 @@ def _mapping(value):
     return value if isinstance(value, dict) else {}
 
 
+def _text(value):
+    """Narrow a config value to a string (empty when absent or not a string)."""
+    return value if isinstance(value, str) else ""
+
+
+def _compaction_trigger(window, max_tokens, threshold, cap):
+    """Mirror ContextCompressor._compute_threshold_tokens plus the configured cap.
+
+    Effective input budget is the window minus the output reservation, or the
+    whole window when that leaves nothing. Percent is raised to 0.75 under a
+    512K window, the result is floored at 64K (capped at 85% of the budget when
+    the floor binds) and never reaches the budget itself. The configured
+    `threshold_tokens` then caps it, clamped to the window.
+    """
+    budget = window - max_tokens
+    if budget <= 0:
+        budget = window
+    pct = threshold
+    if window < constants.CONTEXT_SMALL_WINDOW_LIMIT:
+        pct = max(pct, constants.CONTEXT_SMALL_WINDOW_THRESHOLD)
+    base = int(budget * pct)
+    trigger = max(base, constants.CONTEXT_MINIMUM_TOKENS)
+    trigger_cap = int(budget * constants.CONTEXT_TRIGGER_CAP_RATIO)
+    if trigger > base and trigger > trigger_cap:
+        trigger = max(base, trigger_cap)
+    if trigger >= budget:
+        trigger = max(1, min(trigger_cap, budget - 1))
+    if cap is not None:
+        trigger = min(trigger, cap, window)
+    return trigger
+
+
 def check_context_budget():
     """Audit the model context window and the compression budget arithmetic.
 
@@ -722,26 +754,36 @@ def check_context_budget():
     threshold_tokens = _positive_int(compression.get("threshold_tokens"))
     tail_mode = compression.get("tail_mode") or constants.CONTEXT_TAIL_MODE_DEFAULT
 
-    model_name = model.get("default") if isinstance(model.get("default"), str) else ""
-    base_url = model.get("base_url") if isinstance(model.get("base_url"), str) else ""
+    model_name = _text(model.get("default"))
+    base_url = _text(model.get("base_url"))
     entries = _context_cache_entries(os.path.dirname(path))
     cached = None
-    if model_name:
-        for key in (f"{model_name}@{base_url}", f"{model_name}@{base_url.rstrip('/')}"):
+    if model_name and entries:
+        for key in (f"{model_name}@{base_url.rstrip('/')}", f"{model_name}@{base_url}", f"{model_name}@{base_url.rstrip('/')}/"):
             if key in entries:
                 cached = entries[key]
                 break
+        if cached is None and not base_url:
+            # With no model.base_url the live provider URL is unknowable
+            # offline; a single cached entry for this model is unambiguous.
+            matches = [k for k in entries if k.startswith(model_name + "@")]
+            if len(matches) == 1:
+                cached = entries[matches[0]]
     # Mirrors the resolution order offline: the pin wins, then the cache.
     # Provider metadata and the family default need the live provider.
     window = pin or cached
     window_source = "pin" if pin else ("cache" if cached else None)
-    effective = window - max_tokens if window else None
+    budget = None
+    if window:
+        budget = window - max_tokens if window - max_tokens > 0 else window
     # `threshold_tokens` is an upper CAP on the ratio trigger, itself clamped
     # to the context length (agent/context_compressor.py::_apply_threshold_tokens_cap),
     # never a replacement trigger.
-    trigger = int(effective * threshold) if enabled and threshold_valid and effective is not None and effective > 0 else None
-    if trigger is not None and threshold_tokens is not None:
-        trigger = min(trigger, threshold_tokens)
+    trigger = (
+        _compaction_trigger(window, max_tokens, threshold, threshold_tokens)
+        if enabled and threshold_valid and window is not None
+        else None
+    )
 
     notes = []
     if pin and cached and pin != cached:
@@ -752,9 +794,13 @@ def check_context_budget():
         notes.append(
             f"window {pin:,} is a hand pin with no context_length_cache entry for {model_name}: provider metadata is unverifiable offline"
         )
-    if threshold_tokens is not None and effective is not None and threshold_tokens >= effective:
+    if max_tokens and window is not None and max_tokens >= window:
         notes.append(
-            f"compression.threshold_tokens ({threshold_tokens:,}) is at/past the effective window: Hermes clamps the cap, so it changes nothing"
+            f"model.max_tokens ({max_tokens:,}) is at/past the window: Hermes falls back to the whole window as the input budget"
+        )
+    if threshold_tokens is not None and budget is not None and threshold_tokens >= budget:
+        notes.append(
+            f"compression.threshold_tokens ({threshold_tokens:,}) is at/past the input budget: Hermes clamps the cap, so it changes nothing"
         )
     if enabled and trigger is not None and trigger > constants.CONTEXT_PRACTICAL_CAP_TOKENS:
         notes.append(
@@ -774,13 +820,6 @@ def check_context_budget():
     if not enabled:
         notes.append("compression.enabled is false: long sessions grow until the provider rejects the request")
 
-    if effective is not None and effective <= 0:
-        return {
-            "id": "CONTEXT_THRESHOLD_INVALID",
-            "status": "broken",
-            "reason": f"model.max_tokens ({max_tokens:,}) leaves no room in the {window:,}-token window",
-            "detail": notes or None,
-        }
     if enabled and not threshold_valid:
         return {
             "id": "CONTEXT_THRESHOLD_INVALID",
@@ -800,7 +839,7 @@ def check_context_budget():
     if window is not None:
         reason = f"context budget consistent: {window:,}-token window ({window_source})"
         if trigger:
-            reason += f", compaction at {trigger:,}"
+            reason += f", compaction at ~{trigger:,}"
         return {"status": "healthy", "reason": reason}
     return {"status": "healthy", "reason": "no context window or compression override to audit; Hermes defaults apply"}
 
@@ -3079,8 +3118,9 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "context budget unmeasurable",
         ("The context window and compression budget cannot be audited, so a "
         "mis-sized window or a compaction that never fires stays invisible."),
-        ("Fix the config path/YAML reported by `hermes guide config`, then "
-        "re-run `hermes guide context`."),
+        ("Fix the config path or YAML reported by `hermes guide config`; when "
+        "the config parses, set `model.context_length` (or drop "
+        "`compression.threshold_tokens`), then re-run `hermes guide context`."),
     ),
     "CONTEXT_THRESHOLD_INVALID": (
         "compression budget inconsistent",

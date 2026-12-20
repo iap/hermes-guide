@@ -105,7 +105,41 @@ def case_threshold_tokens_shortens_late_trigger(td: Path) -> None:
     _, checks = _make_env(td, cfg, cache)
     r = _run(checks)
     assert r["status"] == "healthy", r
-    assert "compaction at 200,000" in r["reason"], r
+    assert "compaction at ~200,000" in r["reason"], r
+
+
+def case_default_threshold_is_half(td: Path) -> None:
+    """No threshold in config: Hermes' 0.50 default applies on a large window."""
+    cfg = "model:\n  default: m1\n  base_url: https://api.example/v1\n  context_length: 4194304\n  max_tokens: 8192\n"
+    cache = "version: 1\ncontext_lengths:\n  m1@https://api.example/v1: 4194304\n"
+    _, checks = _make_env(td, cfg, cache)
+    r = _run(checks)
+    assert any("2,093,056" in d for d in r["detail"]), r
+
+
+def case_small_window_floor(td: Path) -> None:
+    """Under 512K the threshold is raised to at least 0.75."""
+    _, checks = _make_env(td, PINNED, CACHE_OK)
+    r = _run(checks)
+    assert "~89,856" in r["reason"], r
+
+
+def case_max_tokens_past_window_is_note(td: Path) -> None:
+    """max_tokens >= window falls back to the whole window upstream, so note it."""
+    cfg = PINNED.replace("max_tokens: 8192", "max_tokens: 200000")
+    _, checks = _make_env(td, cfg, CACHE_OK)
+    r = _run(checks)
+    assert r["status"] == "informational", r
+    assert any("falls back to the whole window" in d for d in r["detail"]), r
+
+
+def case_unique_cache_entry_without_base_url(td: Path) -> None:
+    """No model.base_url: a single cached entry for the model still resolves."""
+    cfg = "model:\n  default: m1\ncompression:\n  threshold_tokens: 200000\n"
+    cache = "version: 1\ncontext_lengths:\n  m1@https://openrouter.ai/api/v1: 128000\n"
+    _, checks = _make_env(td, cfg, cache)
+    r = _run(checks)
+    assert r["status"] == "informational", r
 
 
 def case_threshold_out_of_range(td: Path) -> None:
@@ -211,6 +245,10 @@ def main() -> int:
         case_no_pin_defaults,
         case_threshold_tokens_is_a_cap,
         case_threshold_tokens_shortens_late_trigger,
+        case_default_threshold_is_half,
+        case_small_window_floor,
+        case_max_tokens_past_window_is_note,
+        case_unique_cache_entry_without_base_url,
         case_threshold_out_of_range,
         case_threshold_inf_nan_no_crash,
         case_cache_conflict_not_corroboration,

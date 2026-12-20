@@ -89,9 +89,10 @@ hermes --version
   `context_length_cache.yaml`, then the family default / 256K fallback; an
   uncorroborated pin is unverifiable offline.
 - Compression fires at `compression.threshold x (context_length - max_tokens)`
-  (0.7 by default) unless `compression.threshold_tokens` is set. Cap it there
-  for long sessions: a 4M-token window with the default threshold compacts
-  only past ~2.9M tokens, which is slow and expensive long before it fires.
+  (0.50 by default, raised to at least 0.75 under a 512K window), capped by
+  `compression.threshold_tokens`. Cap it there for long sessions: a 4M-token
+  window with the default threshold compacts only past ~2.09M tokens, which
+  is slow and expensive long before it fires.
 - The summary is capped at `min(5% of window, 10000)` tokens and the tail
   budget under the default lean mode is 2.5% of the window (10K-25K);
   `compression.target_ratio` is read only in the legacy tail mode.
