@@ -653,8 +653,17 @@ def check_config_parses():
 # --- Context window & compression budget ------------------------------------
 
 def _positive_int(value):
-    """Coerce a config value to a positive int; None for bools and non-numbers."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """Coerce a config value the way Hermes's int() does; None when unusable."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if not isinstance(value, (int, float)):
         return None
     return int(value) if value > 0 else None
 
@@ -697,6 +706,32 @@ def _redact_url(text):
     authority, sep, rest = url.partition("/")
     authority = authority.rsplit("@", 1)[-1]
     return head + authority + (sep + rest if sep else "")
+
+
+def _effective_threshold(model_name, provider, overrides, default):
+    """Mirror agent/context_compressor.py::resolve_model_threshold.
+
+    Keys are model-name substrings, optionally ``<provider>:<substr>`` scoped;
+    the longest matching key wins, scope breaking ties. Returns
+    ``(threshold, matched_key_or_None)``.
+    """
+    best = None
+    for key in overrides:
+        if not isinstance(key, str):
+            continue
+        scope, sep, substr = key.partition(":")
+        if sep:
+            rank = (len(substr), 1) if scope.strip().lower() == provider and substr in model_name else None
+        else:
+            rank = (len(key), 0) if key in model_name else None
+        if rank is not None and (best is None or rank > best[0]):
+            best = (rank, key)
+    if best is None:
+        return default, None
+    try:
+        return float(overrides[best[1]]), best[1]
+    except (TypeError, ValueError):
+        return default, best[1]
 
 
 def _compaction_trigger(window, max_tokens, threshold, cap):
@@ -759,19 +794,32 @@ def check_context_budget():
     max_tokens = _positive_int(model.get("max_tokens")) or 0
     enabled = compression.get("enabled") is not False
     raw_threshold = compression.get("threshold")
-    threshold = (
-        float(raw_threshold)
-        if isinstance(raw_threshold, (int, float)) and not isinstance(raw_threshold, bool)
-        else constants.CONTEXT_COMPRESSION_THRESHOLD_DEFAULT
-    )
+    threshold = constants.CONTEXT_COMPRESSION_THRESHOLD_DEFAULT
+    threshold_malformed = False
+    if raw_threshold is not None:
+        try:
+            if isinstance(raw_threshold, bool):
+                raise ValueError
+            threshold = float(raw_threshold)
+        except (TypeError, ValueError):
+            threshold_malformed = True
     # .inf/.nan parse from YAML as floats; neither is a usable threshold and
     # int(effective * threshold) would raise, so validate before converting.
-    threshold_valid = math.isfinite(threshold) and 0 < threshold <= 1
+    threshold_valid = not threshold_malformed and math.isfinite(threshold) and 0 < threshold <= 1
     threshold_tokens = _positive_int(compression.get("threshold_tokens"))
     tail_mode = compression.get("tail_mode") or constants.CONTEXT_TAIL_MODE_DEFAULT
 
     model_name = _text(model.get("default"))
     base_url = _text(model.get("base_url"))
+    provider = _text(model.get("provider")).strip().lower()
+    effective_threshold = threshold
+    override_key = None
+    if model_name:
+        effective_threshold, override_key = _effective_threshold(
+            model_name, provider, _mapping(compression.get("model_thresholds")), threshold
+        )
+    if override_key is not None:
+        threshold_valid = math.isfinite(effective_threshold) and 0 < effective_threshold <= 1
     entries = _context_cache_entries(os.path.dirname(path))
     cached = None
     unattributed = None
@@ -798,19 +846,24 @@ def check_context_budget():
     # to the context length (agent/context_compressor.py::_apply_threshold_tokens_cap),
     # never a replacement trigger.
     trigger = (
-        _compaction_trigger(window, max_tokens, threshold, threshold_tokens)
+        _compaction_trigger(window, max_tokens, effective_threshold, threshold_tokens)
         if enabled and threshold_valid and window is not None
         else None
     )
 
     notes = []
+    if override_key is not None:
+        notes.append(
+            f"compression.model_thresholds[{override_key!r}] overrides the global threshold for {model_name}: effective {effective_threshold:g}"
+        )
     if pin and cached and pin != cached:
         notes.append(
             f"window pin {pin:,} disagrees with the cached {cached:,}: Hermes uses the pin, but the cache records what the provider reported"
         )
-    elif pin and cached is None and model_name:
+    elif pin and cached is None:
+        where = f" for {model_name}" if model_name else ""
         notes.append(
-            f"window {pin:,} is a hand pin with no context_length_cache entry for {model_name}: provider metadata is unverifiable offline"
+            f"window {pin:,} is a hand pin with no context_length_cache entry{where}: provider metadata is unverifiable offline"
         )
     if unattributed is not None:
         notes.append(
@@ -843,10 +896,11 @@ def check_context_budget():
         notes.append("compression.enabled is false: long sessions grow until the provider rejects the request")
 
     if enabled and not threshold_valid:
+        shown = raw_threshold if threshold_malformed else effective_threshold
         return {
             "id": "CONTEXT_THRESHOLD_INVALID",
             "status": "broken",
-            "reason": f"compression.threshold {threshold} is outside (0, 1]",
+            "reason": f"compression.threshold {shown!r} is not a usable ratio in (0, 1]",
             "detail": notes or None,
         }
     if enabled and threshold_tokens is not None and window is None:
