@@ -117,8 +117,10 @@ without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 §4. Route a skin that does not apply there.
 
 Before rendering, the TUI adapts the skin to its background: the skin's own
-authored `colors.background` when it is hex (it then owns polarity), otherwise the
-measured background, or the mode's reference background when the OSC 11/10
+authored `colors.background` when it is 3- or 6-digit hex, with or without `#`
+(it then owns polarity; other forms such as `rgb(...)` or `ansi256(n)` are
+ignored), otherwise the measured background, or the mode's reference background
+when the OSC 11/10
 probe went unanswered. On
 dark backgrounds the lift targets 1.45:1 for display tones and 2.2:1 for
 semantic tones; on light backgrounds 1.18:1 and 1.6:1 (they live in
