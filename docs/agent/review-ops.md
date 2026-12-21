@@ -183,6 +183,11 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      CODEOWNER requests `@coderabbitai review` (incremental) for new changes,
      never `full review`, and proceeds when the CodeRabbit check completes clean
      on the current head.
+   - A notice is not a review either. A rate-limit reply, a billing/trial
+     notice (`Your Qodo trial ends soon`), and a `skipped` check all record *no
+     review*: classify them as waiting states, never as a verdict or a decline.
+     A `CHANGES_REQUESTED` review superseded by a later push is likewise not a
+     current verdict (see the head-binding table).
    - A trigger comment is not a review. Wait for that bot's own record on this
      head (CodeRabbit: its review row plus a `CodeRabbit` check-run with
      conclusion `success`; Qodo: a review row or summary comment from its
@@ -265,6 +270,11 @@ minutes". The window rolls, so N changes per attempt.
    `no-response`: record it and stop. Observed: reply in 10 s, review 6-8 min
    after trigger; some triggers produced no record at all.
 5. A second limit reply replaces `reset_at`; keep the earlier row.
+6. Expect the retry to be refused again: the observed allowance here is
+   roughly one CodeRabbit review per hour, shared by every open PR, so a retry
+   at the estimated reset often gets a fresh estimate. Probe with
+   `@coderabbitai rate limit` (a chat command, not a review trigger) instead of
+   re-posting the trigger, and keep one guarded retry queued for the window.
 
 ### Review ledger
 
@@ -327,6 +337,12 @@ rule keeps CodeRabbit as the per-head gate while Qodo and Greptile auto-review
 each head (manual `/agentic_review` only when Qodo has never reviewed the PR).
 Mention `@coderabbitai` for follow-up chat. See the
 [command reference](https://docs.coderabbit.ai/reference/review-commands).
+
+`reviews.request_changes_workflow: false` (set in `.coderabbit.yaml`) means
+CodeRabbit submits its review as a comment instead of a request-changes block,
+so `reviewDecision` can stay empty even when it has findings. Unresolved
+threads still gate the merge through `required_review_thread_resolution` -
+read the review's threads and summary, not the PR's review decision.
 
 A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
