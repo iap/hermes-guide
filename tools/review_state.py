@@ -165,7 +165,18 @@ def fetch_ruleset(repo: str) -> dict:
     ]
     if not branch:
         raise GateError("no active branch ruleset")
-    detail = json.loads(_gh(["api", f"repos/{repo}/rulesets/{branch[0]['id']}"]))
+    # The first active entry is not necessarily master's: read every one and
+    # keep only the ruleset whose ref conditions actually cover master.
+    details = [json.loads(_gh(["api", f"repos/{repo}/rulesets/{r['id']}"])) for r in branch]
+    covering = [
+        d
+        for d in details
+        if "refs/heads/master"
+        in (((d.get("conditions") or {}).get("ref_name") or {}).get("include") or [])
+    ]
+    if not covering:
+        raise GateError("no active branch ruleset covers refs/heads/master")
+    detail = covering[0]
     rules = detail.get("rules") or []
     pull = next((r for r in rules if r.get("type") == "pull_request"), {})
     params = pull.get("parameters") or {}
@@ -183,7 +194,13 @@ def fetch_ruleset(repo: str) -> dict:
         "rules": {r.get("type") for r in rules},
         "required_approving_review_count": params.get("required_approving_review_count"),
         "required_review_thread_resolution": params.get("required_review_thread_resolution"),
-        "bypass_actor_types": {a.get("actor_type") for a in detail.get("bypass_actors") or []},
+        "refs": set(
+            ((detail.get("conditions") or {}).get("ref_name") or {}).get("include") or []
+        ),
+        "bypass": {
+            (a.get("actor_type"), a.get("bypass_mode"))
+            for a in detail.get("bypass_actors") or []
+        },
     }
 
 
@@ -209,11 +226,19 @@ def ruleset_problems(live: dict) -> list[str]:
         )
     if live.get("required_review_thread_resolution") is not True:
         problems.append("required_review_thread_resolution is not enforced")
-    if "RepositoryRole" not in (live.get("bypass_actor_types") or set()):
+    if "refs/heads/master" not in (live.get("refs") or set()):
         problems.append(
-            f"bypass actor types {sorted(live.get('bypass_actor_types') or set())}, "
-            "expected a RepositoryRole"
+            f"ruleset refs {sorted(live.get('refs') or set())}, expected refs/heads/master"
         )
+    bypass = live.get("bypass") or set()
+    if ("RepositoryRole", "pull_request") not in bypass:
+        problems.append(
+            f"bypass actors {sorted(f'{a}:{m}' for a, m in bypass)}, "
+            "expected RepositoryRole:pull_request"
+        )
+    unrestricted = sorted(f"{a}:{m}" for a, m in bypass if m != "pull_request")
+    if unrestricted:
+        problems.append(f"unrestricted bypass actors {unrestricted}, expected pull_request only")
     return problems
 
 
@@ -793,7 +818,8 @@ def _selftest() -> int:
         },
         "required_approving_review_count": 0,
         "required_review_thread_resolution": True,
-        "bypass_actor_types": {"RepositoryRole"},
+        "refs": {"refs/heads/master"},
+        "bypass": {("RepositoryRole", "pull_request")},
     }
     case("ruleset matches", ruleset_problems(live), [])
     drifted = {
@@ -801,7 +827,8 @@ def _selftest() -> int:
         "name": "Master",
         "contexts": {"gate", "CodeQL"},
         "rules": {"pull_request", "required_status_checks"},
-        "bypass_actor_types": set(),
+        "refs": {"refs/heads/main"},
+        "bypass": {("RepositoryRole", "always")},
     }
     case(
         "ruleset drift is named",
@@ -810,7 +837,9 @@ def _selftest() -> int:
             "ruleset name 'Master', expected 'Default'",
             "required contexts ['CodeQL', 'gate'], expected ['Analyze (actions)', 'gate']",
             "missing rules ['code_scanning', 'non_fast_forward', 'required_signatures']",
-            "bypass actor types [], expected a RepositoryRole",
+            "ruleset refs ['refs/heads/main'], expected refs/heads/master",
+            "bypass actors ['RepositoryRole:always'], expected RepositoryRole:pull_request",
+            "unrestricted bypass actors ['RepositoryRole:always'], expected pull_request only",
         ],
     )
 
