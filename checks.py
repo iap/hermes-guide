@@ -4487,10 +4487,14 @@ _SKIN_ANSI_RE = re.compile(r"^ansi256\(\s?[0-9]+\s?\)$")
 
 
 def _builtin_skin_names():
-    """Built-in skin names, or None when the skin engine cannot be consulted."""
+    """Built-in skin names, or None when the skin engine cannot be consulted.
+
+    Reads the registry directly: list_skins() also opens every user `*.yaml`,
+    and a FIFO without a writer would block the report indefinitely.
+    """
     try:
-        from hermes_cli.skin_engine import list_skins  # type: ignore[import-not-found]
-        return {entry["name"] for entry in list_skins() if entry.get("source") == "builtin"}
+        from hermes_cli.skin_engine import _BUILTIN_SKINS  # type: ignore[import-not-found]
+        return set(_BUILTIN_SKINS)
     except Exception:
         return None
 
@@ -4508,7 +4512,7 @@ def _skin_scan(text):
     """
     root = yaml.compose(text)
     if root is None:
-        return [], 0
+        return [], 0, 0
     problems: list[str] = []
     loader = yaml.SafeLoader(text)
     try:
@@ -4602,6 +4606,11 @@ def _skin_color_ok(value):
     return bool(_SKIN_RGB_RE.match(value) or _SKIN_ANSI_RE.match(value))
 
 
+def _display_home():
+    """$HERMES_HOME for the display check: in-process only, never a subprocess."""
+    return _hermes_home_from_library() or os.environ.get("HERMES_HOME")
+
+
 def _within_dir(path, root):
     """True when `path` is `root` or below it (case-insensitive on Windows)."""
     path, root = os.path.normcase(path), os.path.normcase(root)
@@ -4645,7 +4654,7 @@ def check_display():
     parse, falls back to the `default` skin with no error on any surface, and
     `hermes doctor` does not inspect skins at all.
     """
-    home = _hermes_home()
+    home = _display_home()
     if not home:
         return {
             "id": "HOME_UNRESOLVED",
@@ -4683,19 +4692,22 @@ def check_display():
             "detail": os.path.join(home, "skins"),
         }
     user_file = os.path.join(home, "skins", f"{skin}.yaml")
-    if os.path.isfile(user_file):
-        # A bare name can still open an outside file through a link, and this
-        # check quotes what it reads: never follow one out of the skins dir.
-        resolved = os.path.realpath(user_file)
-        # Resolve the root too: on Windows the home path can carry a short or
-        # differently-cased form that would never match the file's realpath.
-        if not _within_dir(resolved, os.path.realpath(os.path.join(home, "skins"))):
-            return {
-                "id": "DISPLAY_SKIN_UNVERIFIED",
-                "status": "unknown",
-                "reason": f"skin {skin!r} resolves outside $HERMES_HOME/skins",
-                "detail": resolved,
-            }
+    resolved = os.path.realpath(user_file)
+    # A bare name can still open an outside file through a link. Decide on the
+    # link itself (lexists does not follow it) before any test that would touch
+    # the target - a network share would otherwise be contacted - and never
+    # report the target's location. The root is resolved too: on Windows the
+    # home path can carry a short or differently-cased form.
+    if os.path.lexists(user_file) and not _within_dir(
+        resolved, os.path.realpath(os.path.join(home, "skins"))
+    ):
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} resolves outside $HERMES_HOME/skins",
+            "detail": user_file,
+        }
+    if os.path.isfile(resolved):
         try:
             with open(resolved, "r", encoding="utf-8-sig") as handle:
                 opened = os.fstat(handle.fileno())

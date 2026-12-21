@@ -41,7 +41,7 @@ def main(argv: list[str]) -> int:
         skins.mkdir(parents=True)
 
         def run(config, builtin=("default", "slate")):
-            checks._hermes_home = lambda: str(home)
+            checks._display_home = lambda: str(home)
             checks._read_config = lambda: (str(home / "config.yaml"), config)
             checks._builtin_skin_names = (
                 (lambda: set(builtin)) if builtin is not None else (lambda: None)
@@ -246,7 +246,13 @@ def main(argv: list[str]) -> int:
             expect("escaping link", leaked, "unknown", "DISPLAY_SKIN_UNVERIFIED")
             if "outside-secret" in str(leaked):
                 failures.append("escaping link: outside content leaked into the report")
+            if "outside.yaml" in str(leaked):
+                failures.append("escaping link: outside target path leaked into the report")
             expect("inside link", run({"display": {"skin": "inner"}}), "healthy")
+
+        # 3k. An empty document is unreadable - and must not crash the check.
+        (skins / "empty.yaml").write_text("", encoding="utf-8")
+        expect("empty document", run({"display": {"skin": "empty"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
 
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
