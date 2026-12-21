@@ -10,6 +10,8 @@ Usage::
 
     python tools/review_state.py 550
     python tools/review_state.py 550 --json
+    python tools/review_state.py 550 --ledger-row
+    python tools/review_state.py --verify-ruleset
     python tools/review_state.py --selftest
 
 Exit codes: 0 every bot is head-bound and clean and no thread is open;
@@ -140,6 +142,79 @@ def fetch(pr: int, repo: str) -> dict:
             ["api", f"{base}/commits/{head}", "--jq", ".commit.committer.date"]
         ).strip(),
     }
+
+
+# Essential branch-ruleset facts documented in review-ops.md#branch-protection.
+# A mismatch means either the ruleset changed (update this and the document
+# deliberately) or the document is stale.
+RULESET_REQUIRED_RULES = {
+    "pull_request",
+    "required_signatures",
+    "non_fast_forward",
+    "code_scanning",
+    "required_status_checks",
+}
+RULESET_EXPECTED_CONTEXTS = {"gate", "Analyze (actions)"}
+
+
+def fetch_ruleset(repo: str) -> dict:
+    """Normalized live branch ruleset, read-only."""
+    listed = json.loads(_gh(["api", f"repos/{repo}/rulesets"]))
+    branch = [
+        r for r in listed if r.get("target") == "branch" and r.get("enforcement") == "active"
+    ]
+    if not branch:
+        raise GateError("no active branch ruleset")
+    detail = json.loads(_gh(["api", f"repos/{repo}/rulesets/{branch[0]['id']}"]))
+    rules = detail.get("rules") or []
+    pull = next((r for r in rules if r.get("type") == "pull_request"), {})
+    params = pull.get("parameters") or {}
+    contexts: set[str] = set()
+    for rule in rules:
+        if rule.get("type") == "required_status_checks":
+            contexts = {
+                c.get("context", "")
+                for c in (rule.get("parameters") or {}).get("required_status_checks", [])
+            }
+    return {
+        "name": detail.get("name"),
+        "enforcement": detail.get("enforcement"),
+        "contexts": contexts,
+        "rules": {r.get("type") for r in rules},
+        "required_approving_review_count": params.get("required_approving_review_count"),
+        "required_review_thread_resolution": params.get("required_review_thread_resolution"),
+        "bypass_actor_types": {a.get("actor_type") for a in detail.get("bypass_actors") or []},
+    }
+
+
+def ruleset_problems(live: dict) -> list[str]:
+    """Differences between the live ruleset and the documented facts."""
+    problems: list[str] = []
+    if live.get("name") != "Default":
+        problems.append(f"ruleset name {live.get('name')!r}, expected 'Default'")
+    if live.get("enforcement") != "active":
+        problems.append(f"enforcement {live.get('enforcement')!r}, expected 'active'")
+    contexts = live.get("contexts") or set()
+    if contexts != RULESET_EXPECTED_CONTEXTS:
+        problems.append(
+            f"required contexts {sorted(contexts)}, expected {sorted(RULESET_EXPECTED_CONTEXTS)}"
+        )
+    missing = RULESET_REQUIRED_RULES - (live.get("rules") or set())
+    if missing:
+        problems.append(f"missing rules {sorted(missing)}")
+    if live.get("required_approving_review_count") != 0:
+        problems.append(
+            "required_approving_review_count "
+            f"{live.get('required_approving_review_count')!r}, expected 0"
+        )
+    if live.get("required_review_thread_resolution") is not True:
+        problems.append("required_review_thread_resolution is not enforced")
+    if "RepositoryRole" not in (live.get("bypass_actor_types") or set()):
+        problems.append(
+            f"bypass actor types {sorted(live.get('bypass_actor_types') or set())}, "
+            "expected a RepositoryRole"
+        )
+    return problems
 
 
 def _ts(value: str | None) -> datetime | None:
@@ -353,6 +428,35 @@ def evaluate(data: dict, now: datetime) -> dict:
         "action": action,
         "ready": ready,
     }
+
+
+# The ledger's verdict vocabulary (docs/agent/review-ops.md#review-ledger).
+_LEDGER_VERDICTS = {
+    "clean": "clean",
+    "findings": "findings",
+    "not-heard": "waiting",
+    "stale": "waiting",
+    "pending": "waiting",
+    "record-mismatch": "waiting",
+    "rate-limited": "rate-limited",
+    "check-skipped": "check-skipped",
+}
+
+
+def ledger_rows(result: dict) -> list[str]:
+    """Review-ledger rows for the evaluated head.
+
+    Only the fields the state reader knows are filled; attempt, requested,
+    reply, findings and disposition stay '-' until an agent records them.
+    """
+    rows = []
+    for s in result["states"]:
+        verdict = _LEDGER_VERDICTS.get(s["state"], "waiting")
+        rows.append(
+            f"| {_short(result['head'])} | {s['bot']} | {s['bound'] or '-'} | - | - | - "
+            f"| {s.get('reset') or '-'} | - | - | {verdict} |"
+        )
+    return rows
 
 
 def _selftest() -> int:
@@ -648,6 +752,68 @@ def _selftest() -> int:
         next_action(states("clean", "clean", "not-heard"), True),
         "WAIT_CODERABBIT",
     )
+    ledger = ledger_rows(
+        {
+            "head": head,
+            "states": [
+                {"bot": "qodo", "state": "clean", "bound": "0123456", "open": 0},
+                {"bot": "greptile", "state": "findings", "bound": "0123456", "open": 1},
+                {
+                    "bot": "coderabbit",
+                    "state": "rate-limited",
+                    "bound": None,
+                    "open": 0,
+                    "reset": "2026-12-19T02:18:25Z",
+                },
+            ],
+        }
+    )
+    case("ledger qodo row", ledger[0], "| 01234567 | qodo | 0123456 | - | - | - | - | - | - | clean |")
+    case(
+        "ledger greptile row",
+        ledger[1],
+        "| 01234567 | greptile | 0123456 | - | - | - | - | - | - | findings |",
+    )
+    case(
+        "ledger coderabbit row",
+        ledger[2],
+        "| 01234567 | coderabbit | - | - | - | - | 2026-12-19T02:18:25Z | - | - | rate-limited |",
+    )
+    live = {
+        "name": "Default",
+        "enforcement": "active",
+        "contexts": {"gate", "Analyze (actions)"},
+        "rules": {
+            "deletion",
+            "pull_request",
+            "code_scanning",
+            "non_fast_forward",
+            "required_status_checks",
+            "required_signatures",
+        },
+        "required_approving_review_count": 0,
+        "required_review_thread_resolution": True,
+        "bypass_actor_types": {"RepositoryRole"},
+    }
+    case("ruleset matches", ruleset_problems(live), [])
+    drifted = {
+        **live,
+        "name": "Master",
+        "contexts": {"gate", "CodeQL"},
+        "rules": {"pull_request", "required_status_checks"},
+        "bypass_actor_types": set(),
+    }
+    case(
+        "ruleset drift is named",
+        ruleset_problems(drifted),
+        [
+            "ruleset name 'Master', expected 'Default'",
+            "required contexts ['CodeQL', 'gate'], expected ['Analyze (actions)', 'gate']",
+            "missing rules ['code_scanning', 'non_fast_forward', 'required_signatures']",
+            "bypass actor types [], expected a RepositoryRole",
+        ],
+    )
+
     for f in failures:
         print("FAIL:", f)
     if not failures:
@@ -662,23 +828,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--now", help="ISO-8601 clock for rate-limit decisions (testing)")
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument(
+        "--ledger-row", action="store_true", help="print the review-ledger rows for the head"
+    )
+    parser.add_argument(
+        "--verify-ruleset",
+        action="store_true",
+        help="compare the live branch ruleset with the facts review-ops.md documents",
+    )
     args = parser.parse_args(argv)
     if args.selftest:
         return _selftest()
-    if args.pr is None:
-        parser.error("PR number is required unless --selftest")
+    if args.pr is None and not args.verify_ruleset:
+        parser.error("PR number is required unless --selftest or --verify-ruleset")
     now = (
         datetime.fromisoformat(args.now.replace("Z", "+00:00"))
         if args.now
         else datetime.now(timezone.utc)
     )
     try:
-        data = fetch(args.pr, _repo(args.repo))
+        repo = _repo(args.repo)
+        if args.verify_ruleset:
+            problems = ruleset_problems(fetch_ruleset(repo))
+            for problem in problems:
+                print(f"FAIL: {problem}")
+            if not problems:
+                print("OK: branch ruleset matches review-ops.md")
+            return 1 if problems else 0
+        data = fetch(args.pr, repo)
         result = evaluate(data, now)
     except (GateError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    if args.json:
+    if args.ledger_row:
+        for row in ledger_rows(result):
+            print(row)
+    elif args.json:
         print(json.dumps(result, indent=2))
     else:
         print(f"PR head: {_short(result['head'])}")

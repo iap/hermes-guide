@@ -33,6 +33,10 @@ tone_instructions: >-
 reviews:
   # Keep a thorough second pass; target noise through evidence and presentation.
   profile: assertive
+  # Comment on findings instead of submitting a request-changes block: an
+  # unresolved thread already gates the merge (required_review_thread_resolution),
+  # while CHANGES_REQUESTED blocks the PR even for a wording nit.
+  request_changes_workflow: false
   # Qodo already supplies the PR description. Keep CodeRabbit's review evidence.
   high_level_summary: false
   review_status: false
