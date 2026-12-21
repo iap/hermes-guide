@@ -4600,9 +4600,14 @@ _ANSI_COLOR_NAMES = frozenset((
 ))
 
 
+# The longest valid color text is `ansi:blackBright` (17); the regexes are
+# linear on a long scalar, so cap the input before matching or hashing it.
+_SKIN_COLOR_MAX_LEN = 32
+
+
 def _skin_color_ok(value):
     """A color the ink renderer applies: `#`-hex (3 or 6 digits), `rgb()` (3 channels), `ansi256()`, or `ansi:<name>`."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or len(value) > _SKIN_COLOR_MAX_LEN:
         return False
     if _SKIN_HEX_RE.match(value) or _SKIN_HEX3_RE.match(value):
         return True

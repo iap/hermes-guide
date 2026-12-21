@@ -16,6 +16,7 @@ Usage:
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -219,6 +220,28 @@ def main(argv: list[str]) -> int:
         # 3b5. An oversized skin is reported unverified before it is read or composed.
         orig_max = checks._SKIN_MAX_BYTES
         checks._SKIN_MAX_BYTES = 256
+        orig_fdopen = os.fdopen
+        reads = []
+
+        class _RecordingHandle:
+            def __init__(self, handle):
+                self._handle = handle
+
+            def read(self, size=-1):
+                reads.append(size)
+                return self._handle.read(size)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._handle.close()
+                return False
+
+        def _recording_fdopen(fd, mode="r", *args, **kwargs):
+            return _RecordingHandle(orig_fdopen(fd, mode, *args, **kwargs))
+
+        setattr(os, "fdopen", _recording_fdopen)
         try:
             (skins / "oversized.yaml").write_text(
                 "name: oversized\ncolors:\n  ui_accent: '#61AFEF'\n" + "#" * 400 + "\n",
@@ -226,8 +249,21 @@ def main(argv: list[str]) -> int:
             )
             r = run({"display": {"skin": "oversized"}})
             expect("oversized skin", r, "unknown", "DISPLAY_SKIN_UNVERIFIED")
+            if not reads or any(s < 0 or s > checks._SKIN_MAX_BYTES + 1 for s in reads):
+                failures.append(f"oversized skin: read not bounded: {reads}")
         finally:
+            setattr(os, "fdopen", orig_fdopen)
             checks._SKIN_MAX_BYTES = orig_max
+
+        # 3b6. A long scalar is rejected before the color regexes scan it.
+        (skins / "long-color.yaml").write_text(
+            "name: long-color\ncolors:\n  ui_accent: \"rgb(" + "1" * 1000 + ")\"\n",
+            encoding="utf-8",
+        )
+        r = run({"display": {"skin": "long-color"}})
+        expect("long color value", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
+        if max((len(d) for d in (r.get("detail") or [""])), default=0) > 200:
+            failures.append(f"long color value: diagnostic not bounded: {r}")
 
         # 3b3. The whitespace set is JavaScript's: U+0085 is not whitespace in
         # JS, U+FEFF is.
