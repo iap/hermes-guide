@@ -332,13 +332,12 @@ def _hermes_home():
     return os.path.dirname(path) if path else None
 
 
-def _read_regular_bytes(path, limit=None):
-    """Bytes of a regular file, or None when it cannot be read as one.
+def _open_regular(path):
+    """An O_NONBLOCK descriptor for a regular file, or None.
 
-    Opens with O_NONBLOCK and requires S_ISREG before reading, so a FIFO
-    swapped in for the file cannot block the caller. A symlink to a regular
-    file is followed (config.yaml is often a dotfile symlink). With `limit`,
-    at most `limit + 1` bytes are returned so the caller can detect oversize.
+    O_NONBLOCK keeps a FIFO swapped in for the file from blocking the open,
+    and S_ISREG then rejects anything that is not a regular file. A symlink to
+    a regular file is followed (config.yaml is often a dotfile symlink).
     """
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
@@ -351,6 +350,18 @@ def _read_regular_bytes(path, limit=None):
     if not regular:
         os.close(fd)
         return None
+    return fd
+
+
+def _read_regular_bytes(path, limit=None):
+    """Bytes of a regular file, or None when it cannot be read as one.
+
+    With `limit`, at most `limit + 1` bytes are returned so the caller can
+    detect oversize.
+    """
+    fd = _open_regular(path)
+    if fd is None:
+        return None
     try:
         with os.fdopen(fd, "rb") as handle:
             return handle.read() if limit is None else handle.read(limit + 1)
@@ -358,56 +369,69 @@ def _read_regular_bytes(path, limit=None):
         return None
 
 
-def _load_yaml_mapping(text):
-    """Parsed mapping for YAML `text`, or None when empty, invalid or oversized.
+def _read_regular_text(path):
+    """(text, byte_size) of a UTF-8 regular file, or (None, 0)."""
+    fd = _open_regular(path)
+    if fd is None:
+        return None, 0
+    try:
+        size = os.fstat(fd).st_size
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            return handle.read(), size
+    except (OSError, UnicodeDecodeError):
+        return None, 0
 
-    Bytes are decoded as UTF-8 only, matching how Hermes opens config.yaml:
-    a UTF-16 document is unreadable here rather than silently decoded by
-    PyYAML's BOM sniffing. The merge-expanded pair budget is counted on the
-    composed tree before any construction, so a merge ladder cannot multiply
-    the load. A non-mapping root (list/scalar) returns None as well.
+
+def _parse_config_text(text):
+    """(mapping, refusal) for a YAML document.
+
+    `refusal` names why the merge-expanded pair budget stopped the parse;
+    malformed or non-mapping documents return (None, None). The budget is
+    counted on the composed tree before any construction, so a merge ladder
+    cannot multiply the load.
     """
     try:
-        if isinstance(text, (bytes, bytearray)):
-            text = text.decode("utf-8")
         root = yaml.compose(text)
         if root is None:
-            return None
+            return None, None
         sizes: dict[int, int] = {}
         budget = [0, 0]  # [largest mapping, sum of every mapping]
         _flattened_pairs(root, sizes, budget)
         if budget[0] > _CONFIG_MAX_PAIRS or budget[1] > _CONFIG_MAX_PAIRS:
-            return None
+            return None, f"merge expansion exceeds {_CONFIG_MAX_PAIRS} pairs"
         loader = yaml.SafeLoader(text)
         try:
             loaded = loader.get_single_data()
         finally:
             loader.dispose()
     except Exception:
-        return None
-    return loaded if isinstance(loaded, dict) else None
+        return None, None
+    return (loaded if isinstance(loaded, dict) else None), None
 
 
 def _read_config():
-    """Return (path, data) for the active config; data is None on parse failure."""
+    """Return (path, data) for the active config; data is None on parse failure.
+
+    A document refused by the merge-expanded pair budget also leaves data None
+    and stores the reason in `config_refusal`, so consumers can tell it apart
+    from malformed YAML.
+    """
     path = _hermes_config_path()
     if not path:
         return None, None
     store = _store()
     if "config_data" not in store:
-        raw = _read_regular_bytes(path)
-        # Recorded so the display scope can apply its own size cap to a config
+        text, size = _read_regular_text(path)
+        # Recorded so the display scope can apply its own byte cap to a config
         # that another check already parsed.
-        store["config_bytes"] = len(raw) if raw is not None else 0
-        if raw is None:
+        store["config_bytes"] = size
+        if text is None:
             store["config_data"] = None
+            store["config_refusal"] = None
         else:
-            try:
-                loaded = yaml.safe_load(raw.decode("utf-8"))
-                # A non-mapping root (list/scalar) is malformed for our purposes.
-                store["config_data"] = loaded if isinstance(loaded, dict) else None
-            except Exception:
-                store["config_data"] = None
+            data, refusal = _parse_config_text(text)
+            store["config_data"] = data
+            store["config_refusal"] = refusal
     return path, store["config_data"]
 
 
@@ -712,6 +736,14 @@ def check_config_parses():
             "detail": path,
         }
     if data is None:
+        refusal = _store().get("config_refusal")
+        if refusal:
+            return {
+                "id": "CONFIG_UNREADABLE",
+                "status": "unknown",
+                "reason": f"config.yaml {refusal}; not inspected",
+                "detail": path,
+            }
         return {
             "id": "CONFIG_UNPARSEABLE",
             "status": "broken",
@@ -1906,13 +1938,10 @@ def check_hooks_readonly():
             "reason": "config.yaml not found at library-derived home; hooks not inspected",
             "detail": None,
         }, "in-process hooks inspection", home)
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-        if not isinstance(data, dict):
-            data = None
-    except Exception:
-        data = None
+    config_text, _ = _read_regular_text(config_path)
+    data = None
+    if config_text is not None:
+        data, _ = _parse_config_text(config_text)
     if data is None:
         return _merge_allowlist_json({
             "id": "HOOKS_CONFIG_UNREADABLE",
@@ -2550,7 +2579,15 @@ def check_memory_hygiene():
             "reason": "cannot resolve $HERMES_HOME",
             "detail": None,
         }
-    _, data = _read_config()
+    config_path, data = _read_config()
+    if data is None and _store().get("config_refusal"):
+        # Configured limits are unknown: do not compare against defaults.
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "cannot read config; memory limits not verified",
+            "detail": config_path,
+        }
 
     memories_dir = os.path.join(home, "memories")
     broken = []
@@ -4460,7 +4497,14 @@ def check_dashboard():
             "detail": detail,
         }
     # Lazy policy: disabled while node is missing/outdated blocks the build
-    _, cfg = _read_config()
+    config_path, cfg = _read_config()
+    if cfg is None and _store().get("config_refusal"):
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "cannot read config; lazy-install policy not verified",
+            "detail": config_path,
+        }
     lazy = True
     if isinstance(cfg, dict):
         sec = cfg.get("security", {})
@@ -4715,7 +4759,12 @@ def _display_config(home):
     raw = _read_regular_bytes(path, _CONFIG_MAX_BYTES)
     if raw is None or len(raw) > _CONFIG_MAX_BYTES:
         return path, None
-    return path, _load_yaml_mapping(raw)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return path, None
+    data, _ = _parse_config_text(text)
+    return path, data
 
 
 def _is_link_or_junction(path):

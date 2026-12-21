@@ -151,6 +151,35 @@ def test_check_dashboard_broken_when_node_missing_but_lock_present():
     assert "id" in result
 
 
+def test_check_dashboard_config_refusal_returns_unknown():
+    """A merge-ladder config refusal is not read as 'lazy installs allowed'."""
+    td = tempfile.mkdtemp()
+    home = os.path.join(td, "hermes")
+    install = os.path.join(home, "installs", "abc123")
+    checkout = os.path.join(install, "hermes-agent")
+    os.makedirs(os.path.join(checkout, "pm"), exist_ok=True)
+    os.makedirs(os.path.join(home, "tools"), exist_ok=True)
+    _write_node_facts(install)
+    _write_web_dist(checkout, "26.7.0")
+    with open(os.path.join(checkout, "pm", "lock.json"), "w") as f:
+        json.dump({"packages": {"node": {"version": "26.7.0"}}}, f)
+    store = checks._store()
+    saved = dict(store)
+    try:
+        store.clear()
+        store["config_refusal"] = "merge expansion exceeds 100000 pairs"
+        with patch.object(checks, "_hermes_home", return_value=home), \
+             patch.object(checks, "_read_config", return_value=(os.path.join(home, "config.yaml"), None)), \
+             _modern_macos():
+            os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
+            result = checks.check_dashboard()
+    finally:
+        store.clear()
+        store.update(saved)
+    assert result["status"] == "unknown", result
+    assert result["id"] == "CONFIG_UNREADABLE", result
+
+
 def test_check_dashboard_unknown_when_no_checkout():
     """No hermes-agent checkout anywhere under $HERMES_HOME -> unknown."""
     td = tempfile.mkdtemp()

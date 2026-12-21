@@ -252,6 +252,20 @@ def main(argv: list[str]) -> int:
             expect("merge ladder config", r, "unknown", "CONFIG_UNREADABLE")
             if elapsed > 5:
                 failures.append(f"merge ladder config: took {elapsed:.2f}s")
+
+            # The cached config is refused too, and the config check says so
+            # without calling the document CONFIG_UNPARSEABLE.
+            cfg_path, cfg_data = checks._read_config()
+            if cfg_data is not None:
+                failures.append(f"merge ladder config: _read_config parsed it: {cfg_path}")
+            if not checks._store().get("config_refusal"):
+                failures.append("merge ladder config: no refusal recorded")
+            checks._store()["config_path"] = str(bomb_home / "config.yaml")
+            checks._display_config = orig_display_config
+            r = checks.check_display()
+            expect("merge ladder cached display", r, "unknown", "CONFIG_UNREADABLE")
+            r = checks.check_config_parses()
+            expect("merge ladder config check", r, "unknown", "CONFIG_UNREADABLE")
         finally:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()

@@ -207,6 +207,17 @@ def case_user_auth_env_flagged(td: Path) -> None:
     assert any("belongs in MEMORY.md" in d for d in (r["detail"] or [])), r
 
 
+def case_refused_config_merge_ladder(td: Path) -> None:
+    """A merge-ladder config refusal -> unknown, never the default limits."""
+    bomb = "memory: {}\nb0: &b0 {x: value}\n"
+    for level in range(1, 23):
+        bomb += f"b{level}: &b{level} {{<<: [*b{level - 1}, *b{level - 1}]}}\n"
+    home, checks = _make_env(td, bomb)
+    _store(home, "USER.md", ["User prefers concise responses."])
+    r = _run(checks)
+    assert r["status"] == "unknown" and r.get("id") == "CONFIG_UNREADABLE", r
+
+
 def case_one_store_missing(td: Path) -> None:
     """One store present, one missing -> informational with the missing note."""
     home, checks = _make_env(td, "memory: {}\n")
@@ -232,6 +243,7 @@ def main() -> int:
         case_project_manager_not_flagged,
         case_user_auth_env_flagged,
         case_one_store_missing,
+        case_refused_config_merge_ladder,
     ]
     failed = 0
     for case in cases:
