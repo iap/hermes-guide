@@ -119,9 +119,9 @@ without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 Before rendering, the TUI adapts the skin to its background: the skin's own
 authored `colors.background` when it is 3- or 6-digit hex, with or without `#`
 (it then owns polarity; other forms such as `rgb(...)` or `ansi256(n)` are
-ignored), otherwise the measured background, or the mode's reference background
-when the OSC 11/10
-probe went unanswered. On
+ignored). Otherwise it uses `HERMES_TUI_BACKGROUND` when that is valid hex
+(the manual override, or the OSC 11 answer cached at startup), and the mode's
+reference background (`#ffffff` light, `#101014` dark) when it is not. On
 dark backgrounds the lift targets 1.45:1 for display tones and 2.2:1 for
 semantic tones; on light backgrounds 1.18:1 and 1.6:1 (they live in
 `ui-tui/src/theme.ts`). They are targets, not guarantees - a color can reach
@@ -229,4 +229,4 @@ Export `COLORTERM=truecolor` in the shell that launches the TUI (WSL/Linux/macOS
 
 ---
 
-*Facts re-verified 2026-12-20 against the live Windows install (Hermes v2026.9.24) and upstream source at upstream head `92967c2ebf5a57ca6434437cf27e85c2d4b020fc` (ui-tui/src/theme.ts, ui-tui/src/lib/themeBoot.ts, ui-tui/packages/hermes-ink/src/ink/components/App.tsx, ui-tui/src/config/env.ts, hermes_cli/skin_engine.py): the TUI probes OSC 11/10, the boot cache persists the answer, on native Windows supports-color derives truecolor from os.release() so COLORTERM is not the lever there, and Apple Terminal strips COLORTERM unless HERMES_TUI_TRUECOLOR=1. Prior pass 2026-11-09 at upstream source commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (ui-tui/src/theme.ts, ui-tui/src/app/useMainApp.ts, hermes_cli/main_tui_launch.py, tui_gateway/server.py), upstream docs (installation.md), the issue tracker (TUI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741); Node resolution re-checked 2026-09-29 at `5000e2993` (TUI node resolves through PM; `pm/lock.json` pins Node 26.7.0). Split from diagnosing-cli-tui (#467, #468, #469); classic prompt_toolkit material moved to diagnosing-cli. Re-verify before reuse.*
+*Facts re-verified 2026-12-21 against the live Windows install (Hermes v2026.9.24) and upstream source at upstream head `92967c2ebf5a57ca6434437cf27e85c2d4b020fc` (ui-tui/src/theme.ts, ui-tui/src/lib/themeBoot.ts, ui-tui/packages/hermes-ink/src/ink/components/App.tsx, ui-tui/src/config/env.ts, hermes_cli/skin_engine.py): the TUI probes OSC 11/10, the boot cache persists the answer, on native Windows supports-color derives truecolor from os.release() so COLORTERM is not the lever there, and Apple Terminal strips COLORTERM unless HERMES_TUI_TRUECOLOR=1. Prior pass 2026-11-09 at upstream source commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (ui-tui/src/theme.ts, ui-tui/src/app/useMainApp.ts, hermes_cli/main_tui_launch.py, tui_gateway/server.py), upstream docs (installation.md), the issue tracker (TUI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741); Node resolution re-checked 2026-09-29 at `5000e2993` (TUI node resolves through PM; `pm/lock.json` pins Node 26.7.0). Split from diagnosing-cli-tui (#467, #468, #469); classic prompt_toolkit material moved to diagnosing-cli. Re-verify before reuse.*
