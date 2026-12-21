@@ -163,6 +163,22 @@ def main(argv: list[str]) -> int:
         if "light_colors.ui_accent" not in " ".join(r.get("detail") or []):
             failures.append(f"invalid overlay color: detail does not name the overlay key: {r}")
 
+        # 3b2. A nested sequence alias must not expand when its value is described:
+        # repr() of a shared anchor expands once per reference (billion laughs).
+        alias_lines = [
+            "name: alias-bomb",
+            "colors:",
+            "  ui_accent: &a0 [x, x, x, x, x, x, x, x, x, x]",
+        ]
+        for i in range(1, 10):
+            refs = ", ".join([f"*a{i - 1}"] * 10)
+            alias_lines.append(f"  ui_k{i}: &a{i} [{refs}]")
+        (skins / "alias-bomb.yaml").write_text("\n".join(alias_lines) + "\n", encoding="utf-8")
+        r = run({"display": {"skin": "alias-bomb"}})
+        expect("alias bomb colors", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
+        if "ui_accent=<list>" not in " ".join(r.get("detail") or []):
+            failures.append(f"alias bomb: value not described by type: {r}")
+
         # 3c. Upstream's ruamel parser rejects duplicate keys (PyYAML keeps the
         # last one), so this skin falls back to default upstream.
         (skins / "dup.yaml").write_text(

@@ -4630,6 +4630,19 @@ def _plain_skin_name(name):
     )
 
 
+def _skin_value_text(value):
+    """Bounded rendering of a color value for the report.
+
+    A nested sequence alias makes repr() expand the same object once per
+    reference, so only scalars are quoted and everything else is described by
+    its type.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        text = repr(value)
+        return text if len(text) <= 60 else text[:57] + "..."
+    return f"<{type(value).__name__}>"
+
+
 def _skin_color_problems(colors):
     """Skin color entries no surface can parse (hex, rgb(), ansi256() and ansi:<name> are accepted)."""
     if colors is None:
@@ -4641,9 +4654,9 @@ def _skin_color_problems(colors):
     # sorted() on the raw keys raises TypeError before any value is checked.
     for key, value in sorted(colors.items(), key=lambda item: str(item[0])):
         if not isinstance(key, str):
-            problems.append(f"{key!r}={value!r} (key is not a string)")
+            problems.append(f"{key!r}={_skin_value_text(value)} (key is not a string)")
         elif not _skin_color_ok(value):
-            problems.append(f"{key}={value!r}")
+            problems.append(f"{key}={_skin_value_text(value)}")
     return problems
 
 
@@ -4694,10 +4707,17 @@ def check_display():
     skins_dir = os.path.join(home, "skins")
     user_file = os.path.join(skins_dir, f"{skin}.yaml")
     # A bare name can still open an outside file through a link. Neither the
-    # skins dir nor the file is allowed to resolve out of the home: deciding
-    # that with realpath/islink without touching a link target keeps an
-    # unavailable network share from stalling the report, and the check never
-    # quotes content from outside the skins dir.
+    # skins dir nor the file is allowed to resolve out of the home: a link is
+    # reported before anything resolves it (realpath would stats the target
+    # and an unavailable network share would stall the report), and the check
+    # never quotes content from outside the skins dir.
+    if os.path.islink(skins_dir) or getattr(os.path, "isjunction", lambda p: False)(skins_dir):
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} lives in a linked skins directory; not followed",
+            "detail": user_file,
+        }
     if not _within_dir(os.path.realpath(skins_dir), os.path.realpath(home)):
         return {
             "id": "DISPLAY_SKIN_UNVERIFIED",
