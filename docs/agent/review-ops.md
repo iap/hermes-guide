@@ -338,8 +338,8 @@ each head (manual `/agentic_review` only when Qodo has never reviewed the PR).
 Mention `@coderabbitai` for follow-up chat. See the
 [command reference](https://docs.coderabbit.ai/reference/review-commands).
 
-`reviews.request_changes_workflow: false` (set in `.coderabbit.yaml`) means
-CodeRabbit submits its review as a comment instead of a request-changes block,
+With `reviews.request_changes_workflow: false`, CodeRabbit submits its review
+as a comment instead of a request-changes block,
 so `reviewDecision` can stay empty even when it has findings. Unresolved
 threads still gate the merge through `required_review_thread_resolution` -
 read the review's threads and summary, not the PR's review decision.
