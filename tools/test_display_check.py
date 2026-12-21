@@ -40,9 +40,10 @@ def main(argv: list[str]) -> int:
         skins = home / "skins"
         skins.mkdir(parents=True)
 
-        def run(config, builtin=("default", "slate")):
-            checks._display_home = lambda: str(home)
-            checks._read_config = lambda: (str(home / "config.yaml"), config)
+        def run(config, builtin=("default", "slate"), home_dir=None):
+            root = home_dir or home
+            checks._display_home = lambda: str(root)
+            checks._read_config = lambda: (str(root / "config.yaml"), config)
             checks._builtin_skin_names = (
                 (lambda: set(builtin)) if builtin is not None else (lambda: None)
             )
@@ -271,6 +272,19 @@ def main(argv: list[str]) -> int:
             expect("directory link escape", via_dir, "unknown", "DISPLAY_SKIN_UNVERIFIED")
             if "outside-dir-secret" in str(via_dir):
                 failures.append("directory link escape: outside content leaked into the report")
+
+        # 3j3. A skins directory that resolves outside the home is not read.
+        home2 = Path(td) / "home2"
+        home2.mkdir()
+        try:
+            (home2 / "skins").symlink_to(outside_dir, target_is_directory=True)
+        except OSError:
+            pass  # no directory symlink privilege
+        else:
+            via_dirlink = run({"display": {"skin": "secret"}}, home_dir=home2)
+            expect("skins dir outside home", via_dirlink, "unknown", "DISPLAY_SKIN_UNVERIFIED")
+            if "outside-dir-secret" in str(via_dirlink):
+                failures.append("skins dir outside home: outside content leaked into the report")
 
         # 3k. An empty document is unreadable - and must not crash the check.
         (skins / "empty.yaml").write_text("", encoding="utf-8")

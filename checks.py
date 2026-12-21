@@ -4611,6 +4611,15 @@ def _display_home():
     return _hermes_home_from_library() or os.environ.get("HERMES_HOME")
 
 
+def _within_dir(path, root):
+    """True when `path` is `root` or below it (case-insensitive on Windows)."""
+    path, root = os.path.normcase(path), os.path.normcase(root)
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
 def _plain_skin_name(name):
     """True when `name` is a bare file stem, so the join stays inside skins/."""
     return (
@@ -4682,11 +4691,20 @@ def check_display():
             "reason": f"display.skin {skin!r} is not a plain skin name",
             "detail": os.path.join(home, "skins"),
         }
-    user_file = os.path.join(home, "skins", f"{skin}.yaml")
-    # A bare name can still open an outside file through a link. Links are not
-    # followed at all: deciding containment without touching the target keeps
-    # an unavailable network share from stalling the report, and the check
-    # never quotes content from outside the skins dir.
+    skins_dir = os.path.join(home, "skins")
+    user_file = os.path.join(skins_dir, f"{skin}.yaml")
+    # A bare name can still open an outside file through a link. Neither the
+    # skins dir nor the file is allowed to resolve out of the home: deciding
+    # that with realpath/islink without touching a link target keeps an
+    # unavailable network share from stalling the report, and the check never
+    # quotes content from outside the skins dir.
+    if not _within_dir(os.path.realpath(skins_dir), os.path.realpath(home)):
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} lives in a skins directory outside $HERMES_HOME",
+            "detail": user_file,
+        }
     is_link = os.path.islink(user_file) or getattr(os.path, "isjunction", lambda p: False)(
         user_file
     )
@@ -4699,11 +4717,9 @@ def check_display():
         }
     if os.path.isfile(user_file):
         try:
-            with open(user_file, "r", encoding="utf-8-sig") as handle:
-                opened = os.fstat(handle.fileno())
-                expected = os.stat(user_file)
-                if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
-                    raise OSError("skin file changed while opening")
+            # O_NOFOLLOW where the OS has it closes the swap-with-a-link race.
+            fd = os.open(user_file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "r", encoding="utf-8-sig") as handle:
                 text = handle.read()
             key_problems, expanded, aggregate = _skin_scan(text)
             if key_problems:
