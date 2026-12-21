@@ -4606,50 +4606,9 @@ def _skin_color_ok(value):
     return bool(_SKIN_RGB_RE.match(value) or _SKIN_ANSI_RE.match(value))
 
 
-def _resolve_within(path, root, max_hops=10):
-    """Resolve `path`, following only links whose own target stays in `root`.
-
-    Returns the resolved path, or None when a link leaves `root`. Each link is
-    read with readlink and checked before anything touches its target: a link
-    into an unavailable network share must not block the report. The literal
-    and the real form of `root` are both accepted, because Windows can store
-    one as a short (8.3) name and the other as the long name.
-    """
-    roots = (os.path.abspath(root), os.path.realpath(root))
-    if not any(_within_dir(os.path.realpath(os.path.dirname(path)), r) for r in roots):
-        return None
-    current = path
-    for _ in range(max_hops):
-        if not os.path.islink(current):
-            resolved = os.path.realpath(current)
-            return resolved if any(_within_dir(resolved, r) for r in roots) else None
-        target = os.readlink(current)
-        # Windows returns extended-length paths (\\?\C:\... / \\?\UNC\...).
-        if target.startswith("\\\\?\\UNC\\"):
-            target = "\\\\" + target[8:]
-        elif target.startswith("\\\\?\\"):
-            target = target[4:]
-        if not os.path.isabs(target):
-            target = os.path.join(os.path.dirname(current), target)
-        target = os.path.normpath(target)
-        if not any(_within_dir(target, r) for r in roots):
-            return None
-        current = target
-    return None
-
-
 def _display_home():
     """$HERMES_HOME for the display check: in-process only, never a subprocess."""
     return _hermes_home_from_library() or os.environ.get("HERMES_HOME")
-
-
-def _within_dir(path, root):
-    """True when `path` is `root` or below it (case-insensitive on Windows)."""
-    path, root = os.path.normcase(path), os.path.normcase(root)
-    try:
-        return os.path.commonpath([path, root]) == root
-    except ValueError:  # different drives on Windows
-        return False
 
 
 def _plain_skin_name(name):
@@ -4723,25 +4682,26 @@ def check_display():
             "reason": f"display.skin {skin!r} is not a plain skin name",
             "detail": os.path.join(home, "skins"),
         }
-    skins_dir = os.path.join(home, "skins")
-    user_file = os.path.join(skins_dir, f"{skin}.yaml")
-    # A bare name can still open an outside file through a link. Follow links
-    # only while their own target stays inside skins/ - decided with readlink,
-    # before anything touches the target - and never report where a rejected
-    # link points.
-    resolved = _resolve_within(user_file, skins_dir)
-    if resolved is None and os.path.lexists(user_file):
+    user_file = os.path.join(home, "skins", f"{skin}.yaml")
+    # A bare name can still open an outside file through a link. Links are not
+    # followed at all: deciding containment without touching the target keeps
+    # an unavailable network share from stalling the report, and the check
+    # never quotes content from outside the skins dir.
+    is_link = os.path.islink(user_file) or getattr(os.path, "isjunction", lambda p: False)(
+        user_file
+    )
+    if is_link:
         return {
             "id": "DISPLAY_SKIN_UNVERIFIED",
             "status": "unknown",
-            "reason": f"skin {skin!r} resolves outside $HERMES_HOME/skins",
+            "reason": f"skin {skin!r} is a link; not followed",
             "detail": user_file,
         }
-    if resolved is not None and os.path.isfile(resolved):
+    if os.path.isfile(user_file):
         try:
-            with open(resolved, "r", encoding="utf-8-sig") as handle:
+            with open(user_file, "r", encoding="utf-8-sig") as handle:
                 opened = os.fstat(handle.fileno())
-                expected = os.stat(resolved)
+                expected = os.stat(user_file)
                 if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
                     raise OSError("skin file changed while opening")
                 text = handle.read()

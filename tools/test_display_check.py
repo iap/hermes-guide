@@ -248,7 +248,12 @@ def main(argv: list[str]) -> int:
                 failures.append("escaping link: outside content leaked into the report")
             if "outside.yaml" in str(leaked):
                 failures.append("escaping link: outside target path leaked into the report")
-            expect("inside link", run({"display": {"skin": "inner"}}), "healthy")
+            expect(
+                "inside link is not followed",
+                run({"display": {"skin": "inner"}}),
+                "unknown",
+                "DISPLAY_SKIN_UNVERIFIED",
+            )
 
         # 3j2. A directory link inside skins/ must not carry the read outside.
         outside_dir = Path(td) / "outside-dir"
