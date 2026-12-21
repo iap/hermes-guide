@@ -1,7 +1,7 @@
 ---
 name: diagnosing-tui
 description: "Diagnose and fix Hermes Agent Node TUI issues (ui-tui Ink app): themes, mouse modes, launch/resume, and rendering on Windows and POSIX. Use for hermes --tui and display.interface: tui."
-version: 1.1.0
+version: 1.1.1
 metadata:
   hermes:
     tags: [hermes, tui, ink, node, windows, troubleshooting, diagnosing]
@@ -117,11 +117,12 @@ without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 §4. Route a skin that does not apply there.
 
 Before rendering, the TUI adapts the skin to its background: the skin's own
-authored `colors.background` when present (it owns polarity), otherwise the
+authored `colors.background` when it is hex (it then owns polarity), otherwise the
 measured background (or assumed when the OSC 11/10 probe went unanswered). On
 dark backgrounds display tones have a 1.45:1 floor and semantic tones 2.2:1; on
 light backgrounds the floors are 1.18:1 and 1.6:1 (they live in
-`ui-tui/src/theme.ts`). Two exceptions: ANSI color values (`ansi256(n)`,
+`ui-tui/src/theme.ts`). Only the guarded display and semantic foreground lists
+are lifted - other tones (syntax, diff, thinking, ...) get no floor. Two exceptions: ANSI color values (`ansi256(n)`,
 `ansi:<name>`) cannot be parsed by the lift and pass through unchanged, so they
 get no floor; and ANSI-limited light Apple Terminal keeps its bespoke ansi256
 normalization instead of background adaptation. The floors are deliberately low

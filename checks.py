@@ -3576,7 +3576,9 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         ("The skin cannot be loaded, so Hermes falls back to the default look "
         "and every color in the file is ignored."),
         ("Fix the YAML at the reported path (it must be a mapping with a "
-        "`name`), or delete it, then re-run `hermes guide display`."),
+        "`name`), or delete it, then re-run `hermes guide display`. If that "
+        "path is a symlink, edit or remove the link itself - it can point "
+        "outside $HERMES_HOME."),
     ),
     "DISPLAY_SKIN_INVALID_COLORS": (
         "skin colors invalid",
@@ -4487,30 +4489,45 @@ def _builtin_skin_names():
         return None
 
 
-class _SkinLoader(yaml.SafeLoader):
-    """SafeLoader that rejects duplicate mapping keys, as upstream ruamel does."""
+def _skin_key_problems(text):
+    """Duplicate explicit keys in a skin, matching upstream ruamel's policy.
+
+    Runs on the composed tree before any construction: PyYAML's merge expansion
+    mutates shared anchor nodes in place, so scanning during construction would
+    see an inherited key as a duplicate on the anchor's second use. Merge keys
+    are allowed to repeat per mapping and are skipped, but a second `<<` in one
+    mapping is reported because upstream rejects it.
+    """
+    root = yaml.compose(text)
+    if root is None:
+        return []
+    problems = []
+    loader = yaml.SafeLoader(text)
+    try:
+        _walk_skin_keys(root, loader, problems)
+    finally:
+        loader.dispose()
+    return problems
 
 
-def _construct_skin_mapping(loader, node, deep=False):
-    seen = set()
-    for key_node, _ in node.value:
-        if key_node.tag == "tag:yaml.org,2002:merge":
-            continue  # `<<` may repeat; construct_mapping expands it
-        key = loader.construct_object(key_node, deep=deep)
-        if key in seen:
-            raise yaml.constructor.ConstructorError(
-                "while constructing a mapping",
-                node.start_mark,
-                f"found duplicate key {key!r}",
-                key_node.start_mark,
-            )
-        seen.add(key)
-    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
-
-
-_SkinLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_skin_mapping
-)
+def _walk_skin_keys(node, loader, problems):
+    if isinstance(node, yaml.MappingNode):
+        merge_seen = False
+        seen = set()
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                if merge_seen:
+                    problems.append("repeated merge key `<<`")
+                merge_seen = True
+            elif isinstance(key_node, yaml.ScalarNode):
+                key = loader.construct_object(key_node, deep=True)
+                if key in seen:
+                    problems.append(f"duplicate key {key!r}")
+                seen.add(key)
+            _walk_skin_keys(value_node, loader, problems)
+    elif isinstance(node, yaml.SequenceNode):
+        for child in node.value:
+            _walk_skin_keys(child, loader, problems)
 
 
 # The TUI colorizer's named ANSI colors (its ansi:<name> switch).
@@ -4611,19 +4628,22 @@ def check_display():
     if os.path.isfile(user_file):
         try:
             with open(user_file, "r", encoding="utf-8-sig") as handle:
-                # The documented loader API - exactly what yaml.safe_load does
-                # internally; bandit's B506 only matches the yaml.load spelling.
-                loader = _SkinLoader(handle)
-                try:
-                    data = loader.get_single_data()
-                finally:
-                    loader.dispose()
+                text = handle.read()
+            key_problems = _skin_key_problems(text)
+            data = yaml.safe_load(text)
         except Exception as exc:  # health: any parse failure loads the default skin
             return {
                 "id": "DISPLAY_SKIN_UNREADABLE",
                 "status": "broken",
                 "reason": f"skin {skin!r} does not parse ({type(exc).__name__})",
                 "detail": user_file,
+            }
+        if key_problems:
+            return {
+                "id": "DISPLAY_SKIN_UNREADABLE",
+                "status": "broken",
+                "reason": f"skin {skin!r} has duplicate keys",
+                "detail": key_problems,
             }
         # Upstream's loader accepts any mapping that has the key (`"name" in data`);
         # an empty name still loads, so do not require it to be truthy.

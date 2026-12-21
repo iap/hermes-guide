@@ -157,6 +157,23 @@ def main(argv: list[str]) -> int:
         )
         expect("merge keys", run({"display": {"skin": "merged"}}), "healthy")
 
+        # 3e. A second `<<` in one mapping is rejected upstream, while a shared
+        # anchor must not be re-scanned after merge expansion mutated it.
+        (skins / "two-merges.yaml").write_text(
+            "name: two-merges\ncolors:\n  <<: {ui_accent: '#61AFEF'}\n  <<: {ui_ok: '#123456'}\n",
+            encoding="utf-8",
+        )
+        expect("repeated merge key", run({"display": {"skin": "two-merges"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
+        (skins / "shared-anchor.yaml").write_text(
+            "name: shared\ncolors:\n  <<: &p\n    <<: {ui_accent: '#61AFEF'}\n    ui_accent: '#123456'\nextra: *p\n",
+            encoding="utf-8",
+        )
+        expect("shared merge anchor", run({"display": {"skin": "shared-anchor"}}), "healthy")
+        (skins / "bool-keys.yaml").write_text(
+            "name: bool-keys\ncolors:\n  yes: '#123456'\n  true: '#654321'\n", encoding="utf-8"
+        )
+        expect("yaml-1.1 bool key collision", run({"display": {"skin": "bool-keys"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
+
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
         expect(
