@@ -3599,8 +3599,9 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "skin resolution unverified",
         ("Whether `display.skin` names a real skin could not be checked, so a "
         "typo may be silently falling back to the default look."),
-        ("Run `hermes skin list` and confirm the configured name appears, or "
-        "activate one with `hermes skin use <name>`."),
+        ("Run `hermes skin list` and confirm the configured name appears, "
+        "activate one with `hermes skin use <name>`, or simplify an oversized "
+        "skin document."),
     ),
 }
 
@@ -4481,8 +4482,8 @@ def check_dashboard():
 # rgba(), but the renderer silently leaves those uncolored.
 _SKIN_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _SKIN_HEX3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
-_SKIN_RGB_RE = re.compile(r"^rgb\(\s?\d+,\s?\d+,\s?\d+\s?\)$")
-_SKIN_ANSI_RE = re.compile(r"^ansi256\(\s?\d+\s?\)$")
+_SKIN_RGB_RE = re.compile(r"^rgb\(\s?[0-9]+,\s?[0-9]+,\s?[0-9]+\s?\)$")
+_SKIN_ANSI_RE = re.compile(r"^ansi256\(\s?[0-9]+\s?\)$")
 
 
 def _builtin_skin_names():
@@ -4494,25 +4495,27 @@ def _builtin_skin_names():
         return None
 
 
-def _skin_key_problems(text):
-    """Duplicate explicit keys in a skin, matching upstream ruamel's policy.
+def _skin_scan(text):
+    """(duplicate-key problems, expanded node count) for a skin document.
 
-    Runs on the composed tree before any construction: PyYAML's merge expansion
-    mutates shared anchor nodes in place, so scanning during construction would
-    see an inherited key as a duplicate on the anchor's second use. Merge keys
-    are allowed to repeat per mapping and are skipped, but a second `<<` in one
-    mapping is reported because upstream rejects it.
+    Duplicate detection matches upstream ruamel's policy and runs on the
+    composed tree before any construction: PyYAML's merge expansion mutates
+    shared anchor nodes in place, so scanning during construction would see an
+    inherited key as a duplicate on the anchor's second use. Merge keys are
+    allowed to repeat per mapping and are skipped, but a second `<<` in one
+    mapping is reported because upstream rejects it. The node count bounds
+    what a load would expand to.
     """
     root = yaml.compose(text)
     if root is None:
-        return []
+        return [], 0
     problems: list[str] = []
     loader = yaml.SafeLoader(text)
     try:
         _walk_skin_keys(root, loader, problems)
     finally:
         loader.dispose()
-    return problems
+    return problems, _expanded_nodes(root, {})
 
 
 def _walk_skin_keys(node, loader, problems, visited=None):
@@ -4540,6 +4543,25 @@ def _walk_skin_keys(node, loader, problems, visited=None):
     elif isinstance(node, yaml.SequenceNode):
         for child in node.value:
             _walk_skin_keys(child, loader, problems, visited)
+
+
+# A real skin is a few dozen nodes; alias ladders expand exponentially.
+_SKIN_MAX_NODES = 100_000
+
+
+def _expanded_nodes(node, sizes):
+    """Nodes a loader will construct, counting every alias occurrence."""
+    if id(node) in sizes:
+        return sizes[id(node)]
+    if isinstance(node, yaml.MappingNode):
+        children = [value for _, value in node.value]
+    elif isinstance(node, yaml.SequenceNode):
+        children = node.value
+    else:
+        children = []
+    total = 1 + sum(_expanded_nodes(child, sizes) for child in children)
+    sizes[id(node)] = total
+    return total
 
 
 # The TUI colorizer's named ANSI colors (its ansi:<name> switch).
@@ -4637,7 +4659,7 @@ def check_display():
         try:
             with open(user_file, "r", encoding="utf-8-sig") as handle:
                 text = handle.read()
-            key_problems = _skin_key_problems(text)
+            key_problems, expanded = _skin_scan(text)
             if key_problems:
                 # Report before safe_load: it expands merge aliases, which a
                 # deep merge ladder can make expensive on an invalid skin.
@@ -4646,6 +4668,13 @@ def check_display():
                     "status": "broken",
                     "reason": f"skin {skin!r} has duplicate keys",
                     "detail": key_problems,
+                }
+            if expanded > _SKIN_MAX_NODES:
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": f"skin {skin!r} expands to {expanded} YAML nodes",
+                    "detail": user_file,
                 }
             data = yaml.safe_load(text)
         except Exception as exc:  # health: any parse failure loads the default skin

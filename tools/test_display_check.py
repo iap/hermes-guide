@@ -193,19 +193,35 @@ def main(argv: list[str]) -> int:
         )
         expect("yaml-1.1 bool key collision", run({"display": {"skin": "bool-keys"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
 
-        # 3f. Alias expansion is memoized: without it this walks 10^7 nodes.
+        # 3f. Aliases under the size bound stay healthy.
         (skins / "aliases.yaml").write_text(
             "name: aliases\ncolors:\n  ui_accent: &a '#61AFEF'\n"
             "e1: &e1 [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\n"
             "e2: &e2 [*e1, *e1, *e1, *e1, *e1, *e1, *e1, *e1, *e1, *e1]\n"
             "e3: &e3 [*e2, *e2, *e2, *e2, *e2, *e2, *e2, *e2, *e2, *e2]\n"
-            "e4: &e4 [*e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3]\n"
-            "e5: &e5 [*e4, *e4, *e4, *e4, *e4, *e4, *e4, *e4, *e4, *e4]\n"
-            "e6: &e6 [*e5, *e5, *e5, *e5, *e5, *e5, *e5, *e5, *e5, *e5]\n"
-            "e7: [*e6, *e6, *e6, *e6, *e6, *e6, *e6, *e6, *e6, *e6]\n",
+            "e4: [*e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3]\n",
             encoding="utf-8",
         )
         expect("alias-heavy skin", run({"display": {"skin": "aliases"}}), "healthy")
+
+        # 3g. Non-ASCII digits satisfy Python's \d but not the renderer's.
+        (skins / "unicode-digits.yaml").write_text(
+            "name: unicode\ncolors:\n  ui_accent: 'rgb(\u0661,\u0662,\u0663)'\n  ui_ok: 'ansi256(\u0663)'\n",
+            encoding="utf-8",
+        )
+        expect(
+            "non-ASCII digits",
+            run({"display": {"skin": "unicode-digits"}}),
+            "broken",
+            "DISPLAY_SKIN_INVALID_COLORS",
+        )
+
+        # 3h. A valid alias ladder still expands exponentially at load time.
+        bomb = ["name: bomb", "colors:", "  ui_accent: '#61AFEF'", "b0: &b0 [1]"]
+        for i in range(1, 23):
+            bomb.append(f"b{i}: &b{i} [*b{i-1}, *b{i-1}]")
+        (skins / "bomb.yaml").write_text("\n".join(bomb) + "\n", encoding="utf-8")
+        expect("alias bomb", run({"display": {"skin": "bomb"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
 
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
