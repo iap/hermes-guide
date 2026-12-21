@@ -167,6 +167,32 @@ def main(argv: list[str]) -> int:
         finally:
             checks._run_hermes = real_run_hermes
 
+        # 2e4. A non-regular config.yaml is rejected without blocking (POSIX).
+        if hasattr(os, "mkfifo"):
+            import signal
+
+            fifo_home = Path(td) / "fifo-home"
+            (fifo_home / "skins").mkdir(parents=True)
+            os.mkfifo(fifo_home / "config.yaml")
+            checks._store().pop("config_path", None)
+            checks._store().pop("config_data", None)
+            checks._display_home = lambda: str(fifo_home)
+            checks._display_config = orig_display_config
+
+            def _alarm(signum, frame):
+                raise AssertionError("display check blocked on a FIFO")
+
+            sigalrm = getattr(signal, "SIGALRM")
+            alarm = getattr(signal, "alarm")
+            old_handler = signal.signal(sigalrm, _alarm)
+            alarm(10)
+            try:
+                r = checks.check_display()
+                expect("fifo config", r, "unknown", "CONFIG_UNREADABLE")
+            finally:
+                alarm(0)
+                signal.signal(sigalrm, old_handler)
+
         # 3. Non-hex colors are flagged, and every offender is named.
         (skins / "bad.yaml").write_text(
             "name: bad\ncolors:\n  ui_accent: red\n  banner_text: '#12345'\n",

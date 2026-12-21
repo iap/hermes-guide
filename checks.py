@@ -4623,7 +4623,8 @@ def _display_config(home):
 
     Uses the run's cached config when another check already read it; otherwise
     reads $HERMES_HOME/config.yaml directly, so a missing file never starts
-    `hermes config path` (60 s timeout).
+    `hermes config path` (60 s timeout). The open is non-blocking and requires
+    a regular file, so a swapped-in FIFO cannot hang the report.
     """
     store = _store()
     if "config_path" in store and "config_data" in store:
@@ -4632,7 +4633,18 @@ def _display_config(home):
     if not os.path.isfile(path):
         return None, None
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return path, None
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        return path, None
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
             loaded = yaml.safe_load(fh)
     except Exception:
         return path, None
