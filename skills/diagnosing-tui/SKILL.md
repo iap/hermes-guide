@@ -1,7 +1,7 @@
 ---
 name: diagnosing-tui
 description: "Diagnose and fix Hermes Agent Node TUI issues (ui-tui Ink app): themes, mouse modes, launch/resume, and rendering on Windows and POSIX. Use for hermes --tui and display.interface: tui."
-version: 1.0.4
+version: 1.1.0
 metadata:
   hermes:
     tags: [hermes, tui, ink, node, windows, troubleshooting, diagnosing]
@@ -116,17 +116,19 @@ file-level checks — `display.skin`, `$HERMES_HOME/skins/<name>.yaml`, UTF-8
 without BOM, and unknown-skin fallback to `default` — live in `diagnosing-cli`
 §4. Route a skin that does not apply there.
 
-Before rendering, the TUI adapts the skin to the background it measured (or
-assumed when the OSC 11/10 probe went unanswered): on dark backgrounds display
-tones have a 1.45:1 floor and semantic tones 2.2:1; on light backgrounds the
-floors are 1.18:1 and 1.6:1 (they live in `ui-tui/src/theme.ts`). ANSI-limited
-light Apple Terminal is the exception: it keeps its bespoke ansi256
-normalization instead of background adaptation, so the floors do not describe
-that path. They are deliberately low so authored pastels survive, which means a
-skin can be "working" and still hard to read. Measure the resolved palette
-against the real background before calling a dim render a bug; a palette that
-clears the floors but sits near them is a skin-quality finding, not a TUI
-defect.
+Before rendering, the TUI adapts the skin to its background: the skin's own
+authored `colors.background` when present (it owns polarity), otherwise the
+measured background (or assumed when the OSC 11/10 probe went unanswered). On
+dark backgrounds display tones have a 1.45:1 floor and semantic tones 2.2:1; on
+light backgrounds the floors are 1.18:1 and 1.6:1 (they live in
+`ui-tui/src/theme.ts`). Two exceptions: ANSI color values (`ansi256(n)`,
+`ansi:<name>`) cannot be parsed by the lift and pass through unchanged, so they
+get no floor; and ANSI-limited light Apple Terminal keeps its bespoke ansi256
+normalization instead of background adaptation. The floors are deliberately low
+so authored pastels survive, which means a skin can be "working" and still hard
+to read. Measure the resolved palette against the background the skin actually
+uses before calling a dim render a bug; a palette that clears the floors but
+sits near them is a skin-quality finding, not a TUI defect.
 
 ## 4. Build, install, and resize
 

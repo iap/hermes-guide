@@ -1,7 +1,7 @@
 ---
 name: diagnosing-cli
 description: "Diagnose and fix Hermes Agent classic CLI issues (prompt_toolkit REPL, cli.py HermesCLI): rendering artifacts, themes/skins, busy indicators, encoding, and launch/resume. Use for hermes --cli, piped input, and the classic spinner."
-version: 1.0.6
+version: 1.1.0
 metadata:
   hermes:
     tags: [hermes, cli, prompt_toolkit, windows, troubleshooting, diagnosing]
@@ -135,7 +135,7 @@ even though no TUI is running in that session.
 - Built-in skins load from `hermes_cli/skin_engine.py`; unknown skins fall back to `default`
 - Consoles with poor glyph coverage: prefer ASCII-ish faces (e.g. `(>_<)`, `(^_^)`, `(o_o)`) and box-drawing `tool_prefix` like `|`
 - Save skin YAML as UTF-8 WITHOUT BOM (a BOM inside a folded YAML scalar silently breaks parsing)
-- CLI verbs: `hermes skin list`, `hermes skin use <name>`, and `hermes skin set <key> <hex>` (edits ONE color key of the active skin in place; `<key>` must be a `colors` key — a non-color key such as `tool_prefix` is written under `colors` instead of changing that field). On a built-in, `set` first forks the skin to `<name>-custom` and switches to it
+- CLI verbs: `hermes skin list`, `hermes skin use <name>`, and `hermes skin set <key> <hex>` (edits ONE color key of the active skin in place; `<key>` must be a `colors` key — a non-color key such as `tool_prefix` is written under `colors` instead of changing that field). On a built-in, `set` first forks the skin to `<name>-custom` and switches to it (an existing `<name>-custom.yaml` is overwritten without warning - back it up or rename it first)
 - The `set` fork keeps only `colors`, `branding`, and `tool_prefix`: `spinner`, `banner_logo`/`banner_hero`, `light_colors`/`dark_colors`, `tool_emojis`, and `customCSS` are dropped from the fork
 - Paired `light_colors` / `dark_colors` overlays are read by the Node TUI only: the desktop app converts `colors` into one palette for both of its modes, and the classic prompt_toolkit palette ignores them
 - `hermes skin list` does not show a user skin that shadows a built-in name (a `slate.yaml` still lists as the built-in `slate`), while the loader prefers the user file - do not use the list alone to decide which file is active

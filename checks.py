@@ -4487,6 +4487,30 @@ def _builtin_skin_names():
         return None
 
 
+class _SkinLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys, as upstream ruamel does."""
+
+
+def _construct_skin_mapping(loader, node, deep=False):
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+
+_SkinLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_skin_mapping
+)
+
+
 # The TUI colorizer's named ANSI colors (its ansi:<name> switch).
 _ANSI_COLOR_NAMES = frozenset((
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
@@ -4585,7 +4609,7 @@ def check_display():
     if os.path.isfile(user_file):
         try:
             with open(user_file, "r", encoding="utf-8-sig") as handle:
-                data = yaml.safe_load(handle)
+                data = yaml.load(handle, Loader=_SkinLoader)
         except Exception as exc:  # health: any parse failure loads the default skin
             return {
                 "id": "DISPLAY_SKIN_UNREADABLE",

@@ -143,6 +143,13 @@ def main(argv: list[str]) -> int:
         if "light_colors.ui_accent" not in " ".join(r.get("detail") or []):
             failures.append(f"invalid overlay color: detail does not name the overlay key: {r}")
 
+        # 3c. Upstream's ruamel parser rejects duplicate keys (PyYAML keeps the
+        # last one), so this skin falls back to default upstream.
+        (skins / "dup.yaml").write_text(
+            "name: dup\nname: dup\ncolors:\n  ui_accent: '#61AFEF'\n", encoding="utf-8"
+        )
+        expect("duplicate keys", run({"display": {"skin": "dup"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
+
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
         expect(
@@ -188,7 +195,7 @@ def main(argv: list[str]) -> int:
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print("display check regression OK")
+    print("OK: display check regression")
     return 0
 
 
