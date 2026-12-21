@@ -4484,11 +4484,13 @@ _SKIN_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _SKIN_HEX3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
 # The renderer matches in JavaScript (hermes-ink/src/ink/colorize.ts), and JS
 # \s is not Python \s: no U+0085 or C0 separators, and it does include U+FEFF.
+# The possessive quantifiers keep matching linear on a long digit run; the
+# delimiters are never digits, so the accepted language is unchanged.
 _JS_SPACE = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
 _SKIN_RGB_RE = re.compile(
-    rf"^rgb\({_JS_SPACE}?[0-9]+,{_JS_SPACE}?[0-9]+,{_JS_SPACE}?[0-9]+{_JS_SPACE}?\)$"
+    rf"^rgb\({_JS_SPACE}?[0-9]++(?:,{_JS_SPACE}?[0-9]++){{2}}{_JS_SPACE}?\)$"
 )
-_SKIN_ANSI_RE = re.compile(rf"^ansi256\({_JS_SPACE}?[0-9]+{_JS_SPACE}?\)$")
+_SKIN_ANSI_RE = re.compile(rf"^ansi256\({_JS_SPACE}?[0-9]++{_JS_SPACE}?\)$")
 
 
 def _builtin_skin_names():
@@ -4600,14 +4602,9 @@ _ANSI_COLOR_NAMES = frozenset((
 ))
 
 
-# The longest valid color text is `ansi:blackBright` (17); the regexes are
-# linear on a long scalar, so cap the input before matching or hashing it.
-_SKIN_COLOR_MAX_LEN = 32
-
-
 def _skin_color_ok(value):
     """A color the ink renderer applies: `#`-hex (3 or 6 digits), `rgb()` (3 channels), `ansi256()`, or `ansi:<name>`."""
-    if not isinstance(value, str) or len(value) > _SKIN_COLOR_MAX_LEN:
+    if not isinstance(value, str):
         return False
     if _SKIN_HEX_RE.match(value) or _SKIN_HEX3_RE.match(value):
         return True
@@ -4724,14 +4721,21 @@ def _skin_color_problems(colors):
     if not isinstance(colors, dict):
         return ["colors is not a mapping"]
     problems: list[str] = []
-    # Sort on str(): a YAML mapping may mix string keys with int/bool/null, and
-    # sorted() on the raw keys raises TypeError before any value is checked.
+    # Aliases share one object: validate each distinct value once, so a long
+    # scalar reused by thousands of entries is scanned once, not per entry.
+    checked: dict[int, bool] = {}
+    # Sort on the bounded text: a YAML mapping may mix string keys with
+    # int/bool/null, and sorted() on the raw keys raises TypeError.
     for key, value in sorted(colors.items(), key=lambda item: _short_repr(item[0])):
         if not isinstance(key, str):
             _add_problem(
                 problems, f"{_skin_key_text(key)}={_skin_value_text(value)} (key is not a string)"
             )
-        elif not _skin_color_ok(value):
+            continue
+        ident = id(value)
+        if ident not in checked:
+            checked[ident] = _skin_color_ok(value)
+        if not checked[ident]:
             _add_problem(problems, f"{_skin_key_text(key)}={_skin_value_text(value)}")
     return problems
 

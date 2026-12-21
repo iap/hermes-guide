@@ -265,6 +265,15 @@ def main(argv: list[str]) -> int:
         if max((len(d) for d in (r.get("detail") or [""])), default=0) > 200:
             failures.append(f"long color value: diagnostic not bounded: {r}")
 
+        # 3b7. The renderer's digit runs are unbounded: a long but valid ansi256
+        # is not a finding (the regex itself stays linear).
+        (skins / "long-valid.yaml").write_text(
+            "name: long-valid\ncolors:\n  ui_accent: \"ansi256(" + "0" * 25 + ")\"\n",
+            encoding="utf-8",
+        )
+        r = run({"display": {"skin": "long-valid"}})
+        expect("long valid color", r, "healthy")
+
         # 3b3. The whitespace set is JavaScript's: U+0085 is not whitespace in
         # JS, U+FEFF is.
         ws_skin = (
