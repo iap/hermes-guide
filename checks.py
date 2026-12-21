@@ -4630,7 +4630,9 @@ def _display_config(home):
     if "config_path" in store and "config_data" in store:
         return store["config_path"], store["config_data"]
     path = os.path.join(home, constants.CONFIG_FILENAME)
-    if not os.path.isfile(path):
+    # lexists, not isfile: a FIFO or directory named config.yaml must reach the
+    # regular-file check below (CONFIG_UNREADABLE), not read as "not found".
+    if not os.path.lexists(path):
         return None, None
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
