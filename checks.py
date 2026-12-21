@@ -4611,15 +4611,18 @@ def _resolve_within(path, root, max_hops=10):
 
     Returns the resolved path, or None when a link leaves `root`. Each link is
     read with readlink and checked before anything touches its target: a link
-    into an unavailable network share must not block the report.
+    into an unavailable network share must not block the report. The literal
+    and the real form of `root` are both accepted, because Windows can store
+    one as a short (8.3) name and the other as the long name.
     """
-    root_real = os.path.realpath(root)
-    if not _within_dir(os.path.realpath(os.path.dirname(path)), root_real):
+    roots = (os.path.abspath(root), os.path.realpath(root))
+    if not any(_within_dir(os.path.realpath(os.path.dirname(path)), r) for r in roots):
         return None
     current = path
     for _ in range(max_hops):
         if not os.path.islink(current):
-            return os.path.realpath(current)
+            resolved = os.path.realpath(current)
+            return resolved if any(_within_dir(resolved, r) for r in roots) else None
         target = os.readlink(current)
         # Windows returns extended-length paths (\\?\C:\... / \\?\UNC\...).
         if target.startswith("\\\\?\\UNC\\"):
@@ -4629,7 +4632,7 @@ def _resolve_within(path, root, max_hops=10):
         if not os.path.isabs(target):
             target = os.path.join(os.path.dirname(current), target)
         target = os.path.normpath(target)
-        if not _within_dir(target, root_real):
+        if not any(_within_dir(target, r) for r in roots):
             return None
         current = target
     return None

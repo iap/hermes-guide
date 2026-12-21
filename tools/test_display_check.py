@@ -250,6 +250,23 @@ def main(argv: list[str]) -> int:
                 failures.append("escaping link: outside target path leaked into the report")
             expect("inside link", run({"display": {"skin": "inner"}}), "healthy")
 
+        # 3j2. A directory link inside skins/ must not carry the read outside.
+        outside_dir = Path(td) / "outside-dir"
+        outside_dir.mkdir()
+        (outside_dir / "secret.yaml").write_text(
+            "name: secret\ncolors:\n  ui_accent: 'outside-dir-secret'\n", encoding="utf-8"
+        )
+        try:
+            (skins / "subdir").symlink_to(outside_dir, target_is_directory=True)
+            (skins / "through-dir.yaml").symlink_to(skins / "subdir" / "secret.yaml")
+        except OSError:
+            pass  # no directory symlink privilege
+        else:
+            via_dir = run({"display": {"skin": "through-dir"}})
+            expect("directory link escape", via_dir, "unknown", "DISPLAY_SKIN_UNVERIFIED")
+            if "outside-dir-secret" in str(via_dir):
+                failures.append("directory link escape: outside content leaked into the report")
+
         # 3k. An empty document is unreadable - and must not crash the check.
         (skins / "empty.yaml").write_text("", encoding="utf-8")
         expect("empty document", run({"display": {"skin": "empty"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
