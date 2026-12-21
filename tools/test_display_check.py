@@ -230,6 +230,24 @@ def main(argv: list[str]) -> int:
         )
         expect("recursive anchor", run({"display": {"skin": "cyclic"}}), "healthy")
 
+        # 3j. A link is followed inside skins/, never out of it: the report
+        # quotes what it reads, so an outside target must not leak content.
+        outside = Path(td) / "outside.yaml"
+        outside.write_text("name: outside\ncolors:\n  ui_accent: 'outside-secret'\n", encoding="utf-8")
+        escaping = skins / "escaping.yaml"
+        inside = skins / "inner.yaml"
+        try:
+            escaping.symlink_to(outside)
+            inside.symlink_to(skins / "mine.yaml")
+        except OSError:
+            pass  # Windows without symlink privilege
+        else:
+            leaked = run({"display": {"skin": "escaping"}})
+            expect("escaping link", leaked, "unknown", "DISPLAY_SKIN_UNVERIFIED")
+            if "outside-secret" in str(leaked):
+                failures.append("escaping link: outside content leaked into the report")
+            expect("inside link", run({"display": {"skin": "inner"}}), "healthy")
+
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
         expect(

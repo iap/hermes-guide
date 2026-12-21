@@ -4516,9 +4516,9 @@ def _skin_scan(text):
     finally:
         loader.dispose()
     sizes: dict[int, int] = {}
-    peak = [0]
-    _flattened_pairs(root, sizes, peak)
-    return problems, peak[0]
+    budget = [0, 0]  # [largest mapping, sum of every mapping]
+    _flattened_pairs(root, sizes, budget)
+    return problems, budget[0], budget[1]
 
 
 def _walk_skin_keys(node, loader, problems, visited=None):
@@ -4552,7 +4552,7 @@ def _walk_skin_keys(node, loader, problems, visited=None):
 _SKIN_MAX_PAIRS = 100_000
 
 
-def _flattened_pairs(node, sizes, peak):
+def _flattened_pairs(node, sizes, budget):
     """Pairs a mapping holds after PyYAML's merge expansion, memoized.
 
     flatten_mapping copies each merged anchor's pairs into the target, so a
@@ -4568,15 +4568,15 @@ def _flattened_pairs(node, sizes, peak):
         merged = 0
         for key_node, value_node in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
-                merged += _flattened_pairs(value_node, sizes, peak)
+                merged += _flattened_pairs(value_node, sizes, budget)
             else:
                 own += 1
-            _flattened_pairs(value_node, sizes, peak)
+            _flattened_pairs(value_node, sizes, budget)
         total = own + merged
-        if total > peak[0]:
-            peak[0] = total
+        budget[0] = max(budget[0], total)
+        budget[1] += total
     elif isinstance(node, yaml.SequenceNode):
-        total = sum(_flattened_pairs(child, sizes, peak) for child in node.value)
+        total = sum(_flattened_pairs(child, sizes, budget) for child in node.value)
     else:
         total = 1
     sizes[id(node)] = total
@@ -4600,6 +4600,15 @@ def _skin_color_ok(value):
     if value.startswith("ansi:"):
         return value[len("ansi:"):] in _ANSI_COLOR_NAMES
     return bool(_SKIN_RGB_RE.match(value) or _SKIN_ANSI_RE.match(value))
+
+
+def _within_dir(path, root):
+    """True when `path` is `root` or below it (case-insensitive on Windows)."""
+    path, root = os.path.normcase(path), os.path.normcase(root)
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives on Windows
+        return False
 
 
 def _plain_skin_name(name):
@@ -4675,10 +4684,20 @@ def check_display():
         }
     user_file = os.path.join(home, "skins", f"{skin}.yaml")
     if os.path.isfile(user_file):
+        # A bare name can still open an outside file through a link, and this
+        # check quotes what it reads: never follow one out of the skins dir.
+        resolved = os.path.realpath(user_file)
+        if not _within_dir(resolved, os.path.join(home, "skins")):
+            return {
+                "id": "DISPLAY_SKIN_UNVERIFIED",
+                "status": "unknown",
+                "reason": f"skin {skin!r} resolves outside $HERMES_HOME/skins",
+                "detail": resolved,
+            }
         try:
             with open(user_file, "r", encoding="utf-8-sig") as handle:
                 text = handle.read()
-            key_problems, expanded = _skin_scan(text)
+            key_problems, expanded, aggregate = _skin_scan(text)
             if key_problems:
                 # Report before safe_load: it expands merge aliases, which a
                 # deep merge ladder can make expensive on an invalid skin.
@@ -4688,11 +4707,14 @@ def check_display():
                     "reason": f"skin {skin!r} has duplicate keys",
                     "detail": key_problems,
                 }
-            if expanded > _SKIN_MAX_PAIRS:
+            if expanded > _SKIN_MAX_PAIRS or aggregate > _SKIN_MAX_PAIRS:
                 return {
                     "id": "DISPLAY_SKIN_UNVERIFIED",
                     "status": "unknown",
-                    "reason": f"skin {skin!r} expands to {expanded} merged YAML pairs",
+                    "reason": (
+                        f"skin {skin!r} expands to {expanded} merged YAML pairs"
+                        f" ({aggregate} across mappings)"
+                    ),
                     "detail": user_file,
                 }
             data = yaml.safe_load(text)
