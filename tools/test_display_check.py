@@ -20,6 +20,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -194,8 +195,8 @@ def main(argv: list[str]) -> int:
                 signal.signal(sigalrm, old_handler)
 
         # 2e5. An oversized config.yaml is not parsed for the display scope.
-        orig_cfg_max = checks._DISPLAY_CONFIG_MAX_BYTES
-        checks._DISPLAY_CONFIG_MAX_BYTES = 32
+        orig_cfg_max = checks._CONFIG_MAX_BYTES
+        checks._CONFIG_MAX_BYTES = 32
         try:
             big_home = Path(td) / "big-home"
             (big_home / "skins").mkdir(parents=True)
@@ -208,25 +209,49 @@ def main(argv: list[str]) -> int:
             checks._display_config = orig_display_config
             r = checks.check_display()
             expect("oversized config", r, "unknown", "CONFIG_UNREADABLE")
-        finally:
-            checks._DISPLAY_CONFIG_MAX_BYTES = orig_cfg_max
 
-        # 2e6. The same cap applies when _read_config() already cached a config.
-        orig_cfg_max = checks._DISPLAY_CONFIG_MAX_BYTES
-        orig_cfg_path = checks._hermes_config_path
-        checks._DISPLAY_CONFIG_MAX_BYTES = 32
-        try:
+            # 2e6. _read_config() refuses the same oversized file before parsing,
+            # and the display scope then uses that cached (None) result without
+            # reading the file again: the file is gone, and a fresh read would
+            # report CONFIG_PATH_UNRESOLVED, not CONFIG_UNREADABLE.
+            orig_cfg_path = checks._hermes_config_path
             checks._store().clear()
             checks._hermes_config_path = lambda: str(big_home / "config.yaml")
-            checks._read_config()
-            checks._display_home = lambda: str(big_home)
-            checks._display_config = orig_display_config
-            r = checks.check_display()
-            expect("oversized cached config", r, "unknown", "CONFIG_UNREADABLE")
+            checks._store()["config_path"] = str(big_home / "config.yaml")
+            try:
+                cfg_path, cfg_data = checks._read_config()
+                if cfg_data is not None:
+                    failures.append(f"oversized config: _read_config parsed it: {cfg_path}")
+                os.remove(big_home / "config.yaml")
+                checks._display_home = lambda: str(big_home)
+                checks._display_config = orig_display_config
+                r = checks.check_display()
+                expect("oversized cached config", r, "unknown", "CONFIG_UNREADABLE")
+            finally:
+                checks._hermes_config_path = orig_cfg_path
+                checks._store().clear()
         finally:
-            checks._hermes_config_path = orig_cfg_path
-            checks._DISPLAY_CONFIG_MAX_BYTES = orig_cfg_max
-            checks._store().clear()
+            checks._CONFIG_MAX_BYTES = orig_cfg_max
+
+        # 2e7. A merge ladder in config.yaml is cut by the pair budget before
+        # construction (22 levels would flatten to 2**22 pairs).
+        bomb_home = Path(td) / "bomb-home"
+        (bomb_home / "skins").mkdir(parents=True)
+        bomb = "display:\n  skin: default\nb0: &b0 {x: value}\n"
+        for level in range(1, 23):
+            bomb += f"b{level}: &b{level} {{<<: [*b{level - 1}, *b{level - 1}]}}\n"
+        (bomb_home / "config.yaml").write_text(bomb, encoding="utf-8")
+        checks._store().clear()
+        checks._hermes_config_path = lambda: str(bomb_home / "config.yaml")
+        checks._display_home = lambda: str(bomb_home)
+        checks._display_config = orig_display_config
+        started = time.monotonic()
+        r = checks.check_display()
+        elapsed = time.monotonic() - started
+        expect("merge ladder config", r, "unknown", "CONFIG_UNREADABLE")
+        if elapsed > 5:
+            failures.append(f"merge ladder config: took {elapsed:.2f}s")
+        checks._store().clear()
 
         # 3. Non-hex colors are flagged, and every offender is named.
         (skins / "bad.yaml").write_text(

@@ -74,6 +74,12 @@ _TIMEOUT = -124
 _CONFIG_PATH_TIMEOUT = 60
 _HOOKS_DOCTOR_TIMEOUT = 90
 
+# A real config.yaml is a few KB; every config read stops at this size.
+_CONFIG_MAX_BYTES = 1024 * 1024
+# A merge ladder in YAML grows the flattened pair count exponentially; a real
+# config flattens to a few hundred pairs.
+_CONFIG_MAX_PAIRS = 100_000
+
 # Errno values that mean "this path cannot be launched here", mirroring
 # _NOT_EXECUTABLE on the exception path. Anything outside this set is host or
 # process state (out of memory, fd exhaustion, interrupted, timed out), not a
@@ -349,6 +355,32 @@ def _read_regular_bytes(path, limit=None):
         return None
 
 
+def _load_yaml_mapping(text):
+    """Parsed mapping for YAML `text`, or None when empty, invalid or oversized.
+
+    The merge-expanded pair budget is counted on the composed tree before any
+    construction, so a merge ladder cannot multiply the load. A non-mapping
+    root (list/scalar) is malformed for our purposes and also returns None.
+    """
+    try:
+        root = yaml.compose(text)
+        if root is None:
+            return None
+        sizes: dict[int, int] = {}
+        budget = [0, 0]  # [largest mapping, sum of every mapping]
+        _flattened_pairs(root, sizes, budget)
+        if budget[0] > _CONFIG_MAX_PAIRS or budget[1] > _CONFIG_MAX_PAIRS:
+            return None
+        loader = yaml.SafeLoader(text)
+        try:
+            loaded = loader.get_single_data()
+        finally:
+            loader.dispose()
+    except Exception:
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
 def _read_config():
     """Return (path, data) for the active config; data is None on parse failure."""
     path = _hermes_config_path()
@@ -356,17 +388,11 @@ def _read_config():
         return None, None
     store = _store()
     if "config_data" not in store:
-        raw = _read_regular_bytes(path)
-        store["config_bytes"] = len(raw) if raw is not None else 0
-        if raw is None:
+        raw = _read_regular_bytes(path, _CONFIG_MAX_BYTES)
+        if raw is None or len(raw) > _CONFIG_MAX_BYTES:
             store["config_data"] = None
         else:
-            try:
-                loaded = yaml.safe_load(raw.decode("utf-8"))
-                # A non-mapping root (list/scalar) is malformed for our purposes.
-                store["config_data"] = loaded if isinstance(loaded, dict) else None
-            except Exception:
-                store["config_data"] = None
+            store["config_data"] = _load_yaml_mapping(raw)
     return path, store["config_data"]
 
 
@@ -4659,9 +4685,6 @@ def _display_config(home):
     """
     store = _store()
     if "config_path" in store and "config_data" in store:
-        # The config check's cached read pays the same cap as a standalone one.
-        if store.get("config_bytes", 0) > _DISPLAY_CONFIG_MAX_BYTES:
-            return store["config_path"], None
         return store["config_path"], store["config_data"]
     path = os.path.join(home, constants.CONFIG_FILENAME)
     # lexists, not isfile: a FIFO or directory named config.yaml must reach the
@@ -4669,14 +4692,10 @@ def _display_config(home):
     # as "not found".
     if not os.path.lexists(path):
         return None, None
-    raw = _read_regular_bytes(path, _DISPLAY_CONFIG_MAX_BYTES)
-    if raw is None or len(raw) > _DISPLAY_CONFIG_MAX_BYTES:
+    raw = _read_regular_bytes(path, _CONFIG_MAX_BYTES)
+    if raw is None or len(raw) > _CONFIG_MAX_BYTES:
         return path, None
-    try:
-        loaded = yaml.safe_load(raw.decode("utf-8"))
-    except Exception:
-        return path, None
-    return path, loaded if isinstance(loaded, dict) else None
+    return path, _load_yaml_mapping(raw)
 
 
 def _is_link_or_junction(path):
@@ -4721,8 +4740,6 @@ def _plain_skin_name(name):
 _MAX_REPORTED_PROBLEMS = 50
 # A real skin is a few KB; cap the file before reading or composing it.
 _SKIN_MAX_BYTES = 1024 * 1024
-# A real config.yaml is far below this; caps the standalone display read.
-_DISPLAY_CONFIG_MAX_BYTES = 1024 * 1024
 
 
 def _short_repr(value, limit=60):
