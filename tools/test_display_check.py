@@ -174,6 +174,20 @@ def main(argv: list[str]) -> int:
         )
         expect("yaml-1.1 bool key collision", run({"display": {"skin": "bool-keys"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
 
+        # 3f. Alias expansion is memoized: without it this walks 10^7 nodes.
+        (skins / "aliases.yaml").write_text(
+            "name: aliases\ncolors:\n  ui_accent: &a '#61AFEF'\n"
+            "e1: &e1 [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\n"
+            "e2: &e2 [*e1, *e1, *e1, *e1, *e1, *e1, *e1, *e1, *e1, *e1]\n"
+            "e3: &e3 [*e2, *e2, *e2, *e2, *e2, *e2, *e2, *e2, *e2, *e2]\n"
+            "e4: &e4 [*e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3, *e3]\n"
+            "e5: &e5 [*e4, *e4, *e4, *e4, *e4, *e4, *e4, *e4, *e4, *e4]\n"
+            "e6: &e6 [*e5, *e5, *e5, *e5, *e5, *e5, *e5, *e5, *e5, *e5]\n"
+            "e7: [*e6, *e6, *e6, *e6, *e6, *e6, *e6, *e6, *e6, *e6]\n",
+            encoding="utf-8",
+        )
+        expect("alias-heavy skin", run({"display": {"skin": "aliases"}}), "healthy")
+
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
         expect(

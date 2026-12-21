@@ -4501,7 +4501,7 @@ def _skin_key_problems(text):
     root = yaml.compose(text)
     if root is None:
         return []
-    problems = []
+    problems: list[str] = []
     loader = yaml.SafeLoader(text)
     try:
         _walk_skin_keys(root, loader, problems)
@@ -4510,7 +4510,14 @@ def _skin_key_problems(text):
     return problems
 
 
-def _walk_skin_keys(node, loader, problems):
+def _walk_skin_keys(node, loader, problems, visited=None):
+    # Aliases share node objects, so an un-memoized walk expands them
+    # exponentially (a "billion laughs" skin would stall every scope).
+    if visited is None:
+        visited = set()
+    if id(node) in visited:
+        return
+    visited.add(id(node))
     if isinstance(node, yaml.MappingNode):
         merge_seen = False
         seen = set()
@@ -4524,10 +4531,10 @@ def _walk_skin_keys(node, loader, problems):
                 if key in seen:
                     problems.append(f"duplicate key {key!r}")
                 seen.add(key)
-            _walk_skin_keys(value_node, loader, problems)
+            _walk_skin_keys(value_node, loader, problems, visited)
     elif isinstance(node, yaml.SequenceNode):
         for child in node.value:
-            _walk_skin_keys(child, loader, problems)
+            _walk_skin_keys(child, loader, problems, visited)
 
 
 # The TUI colorizer's named ANSI colors (its ansi:<name> switch).
