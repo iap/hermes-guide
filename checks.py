@@ -4687,7 +4687,9 @@ def check_display():
         # A bare name can still open an outside file through a link, and this
         # check quotes what it reads: never follow one out of the skins dir.
         resolved = os.path.realpath(user_file)
-        if not _within_dir(resolved, os.path.join(home, "skins")):
+        # Resolve the root too: on Windows the home path can carry a short or
+        # differently-cased form that would never match the file's realpath.
+        if not _within_dir(resolved, os.path.realpath(os.path.join(home, "skins"))):
             return {
                 "id": "DISPLAY_SKIN_UNVERIFIED",
                 "status": "unknown",
@@ -4695,7 +4697,11 @@ def check_display():
                 "detail": resolved,
             }
         try:
-            with open(user_file, "r", encoding="utf-8-sig") as handle:
+            with open(resolved, "r", encoding="utf-8-sig") as handle:
+                opened = os.fstat(handle.fileno())
+                expected = os.stat(resolved)
+                if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+                    raise OSError("skin file changed while opening")
                 text = handle.read()
             key_problems, expanded, aggregate = _skin_scan(text)
             if key_problems:
