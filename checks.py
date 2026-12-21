@@ -4475,12 +4475,13 @@ def check_dashboard():
 
 # --- display --------------------------------------------------------------
 
-# Mirrors apps/shared/src/color.ts::parseColor and the ink colorizer:
-# hex with an optional '#' (3 or 6 digits), an rgba() prefix (alpha ignored,
-# channels clamped), ansi256(any index), and ansi:<one of the 16 names>.
-_SKIN_HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
-_SKIN_HEX3_RE = re.compile(r"^#?[0-9a-fA-F]{3}$")
-_SKIN_RGB_RE = re.compile(r"^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}", re.IGNORECASE)
+# Mirrors the ink renderer's colorize() branches: '#'-prefixed 3/6-digit hex,
+# rgb() with exactly three channels (chalk clamps them), ansi256(any index),
+# and ansi:<one of the 16 names>. The shared parser also accepts bare hex and
+# rgba(), but the renderer silently leaves those uncolored.
+_SKIN_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_SKIN_HEX3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
+_SKIN_RGB_RE = re.compile(r"^rgb\(\s?\d+,\s?\d+,\s?\d+\s?\)$")
 _SKIN_ANSI_RE = re.compile(r"^ansi256\(\s?\d+\s?\)$")
 
 
@@ -4550,7 +4551,7 @@ _ANSI_COLOR_NAMES = frozenset((
 
 
 def _skin_color_ok(value):
-    """A color the TUI colorizer parses: hex (3 or 6 digits, `#` optional), `rgba()`, `ansi256()`, or `ansi:<name>`."""
+    """A color the ink renderer applies: `#`-hex (3 or 6 digits), `rgb()` (3 channels), `ansi256()`, or `ansi:<name>`."""
     if not isinstance(value, str):
         return False
     if _SKIN_HEX_RE.match(value) or _SKIN_HEX3_RE.match(value):

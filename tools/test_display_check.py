@@ -101,10 +101,21 @@ def main(argv: list[str]) -> int:
         )
         (skins / "clamped.yaml").write_text(
             "name: clamped\ncolors:\n  ui_accent: 'rgb(300,0,0)'\n  ui_ok: 'ansi256(999)'\n"
-            "  ui_text: '#abc'\n  ui_border: '61AFEF'\n  ui_error: 'rgba(1,2,3,0.5)'\n",
+            "  ui_text: '#abc'\n  ui_border: '#ffffff'\n",
             encoding="utf-8",
         )
         expect("renderer-accepted forms", run({"display": {"skin": "clamped"}}), "healthy")
+        # The shared parser takes these, but colorize() leaves them uncolored.
+        (skins / "dropped.yaml").write_text(
+            "name: dropped\ncolors:\n  ui_border: 'ffffff'\n  ui_error: 'rgba(1,2,3,0.5)'\n",
+            encoding="utf-8",
+        )
+        expect(
+            "renderer-dropped forms",
+            run({"display": {"skin": "dropped"}}),
+            "broken",
+            "DISPLAY_SKIN_INVALID_COLORS",
+        )
 
         # 2d. Mixed key types are reported, never a TypeError/CHECK_CRASHED.
         (skins / "numeric-key.yaml").write_text(
