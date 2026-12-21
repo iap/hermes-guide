@@ -323,6 +323,32 @@ def _hermes_home():
     return os.path.dirname(path) if path else None
 
 
+def _read_regular_bytes(path, limit=None):
+    """Bytes of a regular file, or None when it cannot be read as one.
+
+    Opens with O_NONBLOCK and requires S_ISREG before reading, so a FIFO
+    swapped in for the file cannot block the caller. A symlink to a regular
+    file is followed (config.yaml is often a dotfile symlink). With `limit`,
+    at most `limit + 1` bytes are returned so the caller can detect oversize.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read() if limit is None else handle.read(limit + 1)
+    except OSError:
+        return None
+
+
 def _read_config():
     """Return (path, data) for the active config; data is None on parse failure."""
     path = _hermes_config_path()
@@ -330,13 +356,16 @@ def _read_config():
         return None, None
     store = _store()
     if "config_data" not in store:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                loaded = yaml.safe_load(f)
-            # A non-mapping root (list/scalar) is malformed for our purposes.
-            store["config_data"] = loaded if isinstance(loaded, dict) else None
-        except Exception:
+        raw = _read_regular_bytes(path)
+        if raw is None:
             store["config_data"] = None
+        else:
+            try:
+                loaded = yaml.safe_load(raw.decode("utf-8"))
+                # A non-mapping root (list/scalar) is malformed for our purposes.
+                store["config_data"] = loaded if isinstance(loaded, dict) else None
+            except Exception:
+                store["config_data"] = None
     return path, store["config_data"]
 
 
@@ -4623,31 +4652,24 @@ def _display_config(home):
 
     Uses the run's cached config when another check already read it; otherwise
     reads $HERMES_HOME/config.yaml directly, so a missing file never starts
-    `hermes config path` (60 s timeout). The open is non-blocking and requires
-    a regular file, so a swapped-in FIFO cannot hang the report.
+    `hermes config path` (60 s timeout). The read is non-blocking, requires a
+    regular file and is capped, so a swapped-in FIFO or an enormous config
+    cannot hang or exhaust the display report.
     """
     store = _store()
     if "config_path" in store and "config_data" in store:
         return store["config_path"], store["config_data"]
     path = os.path.join(home, constants.CONFIG_FILENAME)
     # lexists, not isfile: a FIFO or directory named config.yaml must reach the
-    # regular-file check below (CONFIG_UNREADABLE), not read as "not found".
+    # regular-file check in _read_regular_bytes (CONFIG_UNREADABLE), not read
+    # as "not found".
     if not os.path.lexists(path):
         return None, None
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+    raw = _read_regular_bytes(path, _DISPLAY_CONFIG_MAX_BYTES)
+    if raw is None or len(raw) > _DISPLAY_CONFIG_MAX_BYTES:
         return path, None
     try:
-        regular = stat.S_ISREG(os.fstat(fd).st_mode)
-    except OSError:
-        regular = False
-    if not regular:
-        os.close(fd)
-        return path, None
-    try:
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            loaded = yaml.safe_load(fh)
+        loaded = yaml.safe_load(raw.decode("utf-8"))
     except Exception:
         return path, None
     return path, loaded if isinstance(loaded, dict) else None
@@ -4695,6 +4717,8 @@ def _plain_skin_name(name):
 _MAX_REPORTED_PROBLEMS = 50
 # A real skin is a few KB; cap the file before reading or composing it.
 _SKIN_MAX_BYTES = 1024 * 1024
+# A real config.yaml is far below this; caps the standalone display read.
+_DISPLAY_CONFIG_MAX_BYTES = 1024 * 1024
 
 
 def _short_repr(value, limit=60):

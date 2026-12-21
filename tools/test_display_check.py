@@ -193,6 +193,24 @@ def main(argv: list[str]) -> int:
                 alarm(0)
                 signal.signal(sigalrm, old_handler)
 
+        # 2e5. An oversized config.yaml is not parsed for the display scope.
+        orig_cfg_max = checks._DISPLAY_CONFIG_MAX_BYTES
+        checks._DISPLAY_CONFIG_MAX_BYTES = 32
+        try:
+            big_home = Path(td) / "big-home"
+            (big_home / "skins").mkdir(parents=True)
+            (big_home / "config.yaml").write_text(
+                "display:\n  skin: default\n" + "#" * 100 + "\n", encoding="utf-8"
+            )
+            checks._store().pop("config_path", None)
+            checks._store().pop("config_data", None)
+            checks._display_home = lambda: str(big_home)
+            checks._display_config = orig_display_config
+            r = checks.check_display()
+            expect("oversized config", r, "unknown", "CONFIG_UNREADABLE")
+        finally:
+            checks._DISPLAY_CONFIG_MAX_BYTES = orig_cfg_max
+
         # 3. Non-hex colors are flagged, and every offender is named.
         (skins / "bad.yaml").write_text(
             "name: bad\ncolors:\n  ui_accent: red\n  banner_text: '#12345'\n",
