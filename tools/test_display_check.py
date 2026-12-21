@@ -216,12 +216,19 @@ def main(argv: list[str]) -> int:
             "DISPLAY_SKIN_INVALID_COLORS",
         )
 
-        # 3h. A valid alias ladder still expands exponentially at load time.
-        bomb = ["name: bomb", "colors:", "  ui_accent: '#61AFEF'", "b0: &b0 [1]"]
-        for i in range(1, 23):
-            bomb.append(f"b{i}: &b{i} [*b{i-1}, *b{i-1}]")
+        # 3h. A merge ladder still expands exponentially at load time (sequence
+        # aliases do not: the loader constructs each node once).
+        bomb = ["name: bomb", "colors:", "  ui_accent: '#61AFEF'", "b0: &b0 {ui_ok: '#123456'}"]
+        for i in range(1, 21):
+            bomb.append(f"b{i}: &b{i} {{<<: [*b{i-1}, *b{i-1}]}}")
         (skins / "bomb.yaml").write_text("\n".join(bomb) + "\n", encoding="utf-8")
-        expect("alias bomb", run({"display": {"skin": "bomb"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
+        expect("merge ladder", run({"display": {"skin": "bomb"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
+
+        # 3i. A recursive anchor loads upstream; it must not be a crash.
+        (skins / "cyclic.yaml").write_text(
+            "name: cyclic\nextra: &x {self: *x}\n", encoding="utf-8"
+        )
+        expect("recursive anchor", run({"display": {"skin": "cyclic"}}), "healthy")
 
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")

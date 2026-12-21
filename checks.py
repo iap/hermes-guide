@@ -4503,8 +4503,8 @@ def _skin_scan(text):
     shared anchor nodes in place, so scanning during construction would see an
     inherited key as a duplicate on the anchor's second use. Merge keys are
     allowed to repeat per mapping and are skipped, but a second `<<` in one
-    mapping is reported because upstream rejects it. The node count bounds
-    what a load would expand to.
+    mapping is reported because upstream rejects it. The merge-expanded pair
+    count bounds what a load would expand to.
     """
     root = yaml.compose(text)
     if root is None:
@@ -4515,7 +4515,10 @@ def _skin_scan(text):
         _walk_skin_keys(root, loader, problems)
     finally:
         loader.dispose()
-    return problems, _expanded_nodes(root, {})
+    sizes: dict[int, int] = {}
+    peak = [0]
+    _flattened_pairs(root, sizes, peak)
+    return problems, peak[0]
 
 
 def _walk_skin_keys(node, loader, problems, visited=None):
@@ -4545,21 +4548,37 @@ def _walk_skin_keys(node, loader, problems, visited=None):
             _walk_skin_keys(child, loader, problems, visited)
 
 
-# A real skin is a few dozen nodes; alias ladders expand exponentially.
-_SKIN_MAX_NODES = 100_000
+# A real skin flattens to a few dozen pairs; a merge ladder grows exponentially.
+_SKIN_MAX_PAIRS = 100_000
 
 
-def _expanded_nodes(node, sizes):
-    """Nodes a loader will construct, counting every alias occurrence."""
+def _flattened_pairs(node, sizes, peak):
+    """Pairs a mapping holds after PyYAML's merge expansion, memoized.
+
+    flatten_mapping copies each merged anchor's pairs into the target, so a
+    merge ladder grows exponentially. Sequence aliases are constructed once per
+    node and do not multiply, and a recursive anchor contributes 0 (the loader
+    constructs it once).
+    """
     if id(node) in sizes:
         return sizes[id(node)]
+    sizes[id(node)] = 0  # a recursive anchor is constructed once, not followed
     if isinstance(node, yaml.MappingNode):
-        children = [value for _, value in node.value]
+        own = 0
+        merged = 0
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                merged += _flattened_pairs(value_node, sizes, peak)
+            else:
+                own += 1
+            _flattened_pairs(value_node, sizes, peak)
+        total = own + merged
+        if total > peak[0]:
+            peak[0] = total
     elif isinstance(node, yaml.SequenceNode):
-        children = node.value
+        total = sum(_flattened_pairs(child, sizes, peak) for child in node.value)
     else:
-        children = []
-    total = 1 + sum(_expanded_nodes(child, sizes) for child in children)
+        total = 1
     sizes[id(node)] = total
     return total
 
@@ -4669,11 +4688,11 @@ def check_display():
                     "reason": f"skin {skin!r} has duplicate keys",
                     "detail": key_problems,
                 }
-            if expanded > _SKIN_MAX_NODES:
+            if expanded > _SKIN_MAX_PAIRS:
                 return {
                     "id": "DISPLAY_SKIN_UNVERIFIED",
                     "status": "unknown",
-                    "reason": f"skin {skin!r} expands to {expanded} YAML nodes",
+                    "reason": f"skin {skin!r} expands to {expanded} merged YAML pairs",
                     "detail": user_file,
                 }
             data = yaml.safe_load(text)
