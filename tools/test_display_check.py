@@ -205,6 +205,30 @@ def main(argv: list[str]) -> int:
         if "ui_accent=<list>" not in " ".join(r.get("detail") or []):
             failures.append(f"alias bomb: value not described by type: {r}")
 
+        # 3b4. A binary (non-string) key must not inflate the diagnostic.
+        big_b64 = "QUJD" * 200
+        (skins / "binary-key.yaml").write_text(
+            f"name: binary-key\ncolors:\n  !!binary {big_b64}: '#61AFEF'\n", encoding="utf-8"
+        )
+        r = run({"display": {"skin": "binary-key"}})
+        expect("binary key", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
+        longest = max((len(d) for d in (r.get("detail") or [""])), default=0)
+        if longest > 200:
+            failures.append(f"binary key: diagnostic not bounded ({longest} chars): {r}")
+
+        # 3b5. An oversized skin is reported unverified before it is read or composed.
+        orig_max = checks._SKIN_MAX_BYTES
+        checks._SKIN_MAX_BYTES = 256
+        try:
+            (skins / "oversized.yaml").write_text(
+                "name: oversized\ncolors:\n  ui_accent: '#61AFEF'\n" + "#" * 400 + "\n",
+                encoding="utf-8",
+            )
+            r = run({"display": {"skin": "oversized"}})
+            expect("oversized skin", r, "unknown", "DISPLAY_SKIN_UNVERIFIED")
+        finally:
+            checks._SKIN_MAX_BYTES = orig_max
+
         # 3b3. The whitespace set is JavaScript's: U+0085 is not whitespace in
         # JS, U+FEFF is.
         ws_skin = (

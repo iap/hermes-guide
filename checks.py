@@ -4548,8 +4548,8 @@ def _walk_skin_keys(node, loader, problems, visited=None):
                 merge_seen = True
             elif isinstance(key_node, yaml.ScalarNode):
                 key = loader.construct_object(key_node, deep=True)
-                if key in seen:
-                    _add_problem(problems, f"duplicate key {_short_repr(key)}")
+                if key in seen and len(problems) < _MAX_REPORTED_PROBLEMS:
+                    problems.append(f"duplicate key {_short_repr(key)}")
                 seen.add(key)
             _walk_skin_keys(value_node, loader, problems, visited)
     elif isinstance(node, yaml.SequenceNode):
@@ -4677,11 +4677,13 @@ def _plain_skin_name(name):
 
 # A hostile skin can repeat one alias to grow any diagnostic list; cap it.
 _MAX_REPORTED_PROBLEMS = 50
+# A real skin is a few KB; cap the file before reading or composing it.
+_SKIN_MAX_BYTES = 1024 * 1024
 
 
 def _short_repr(value, limit=60):
-    """repr() bounded to `limit` characters, for a diagnostic message."""
-    text = repr(value)
+    """repr() bounded to `limit` characters, without formatting a long scalar in full."""
+    text = repr(value[:limit]) if isinstance(value, (str, bytes)) else repr(value)
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
@@ -4721,7 +4723,9 @@ def _skin_color_problems(colors):
     # sorted() on the raw keys raises TypeError before any value is checked.
     for key, value in sorted(colors.items(), key=lambda item: _short_repr(item[0])):
         if not isinstance(key, str):
-            _add_problem(problems, f"{key!r}={_skin_value_text(value)} (key is not a string)")
+            _add_problem(
+                problems, f"{_skin_key_text(key)}={_skin_value_text(value)} (key is not a string)"
+            )
         elif not _skin_color_ok(value):
             _add_problem(problems, f"{_skin_key_text(key)}={_skin_value_text(value)}")
     return problems
@@ -4814,8 +4818,16 @@ def check_display():
                     "reason": f"skin {skin!r} is not a regular file",
                     "detail": user_file,
                 }
-            with os.fdopen(fd, "r", encoding="utf-8-sig") as handle:
-                text = handle.read()
+            with os.fdopen(fd, "rb") as handle:
+                raw = handle.read(_SKIN_MAX_BYTES + 1)
+            if len(raw) > _SKIN_MAX_BYTES:
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": f"skin {skin!r} is larger than {_SKIN_MAX_BYTES} bytes",
+                    "detail": user_file,
+                }
+            text = raw.decode("utf-8-sig")
             key_problems, expanded, aggregate = _skin_scan(text)
             if key_problems:
                 # Report before safe_load: it expands merge aliases, which a
