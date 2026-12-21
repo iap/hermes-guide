@@ -358,11 +358,15 @@ def _read_regular_bytes(path, limit=None):
 def _load_yaml_mapping(text):
     """Parsed mapping for YAML `text`, or None when empty, invalid or oversized.
 
-    The merge-expanded pair budget is counted on the composed tree before any
-    construction, so a merge ladder cannot multiply the load. A non-mapping
-    root (list/scalar) is malformed for our purposes and also returns None.
+    Bytes are decoded as UTF-8 only, matching how Hermes opens config.yaml:
+    a UTF-16 document is unreadable here rather than silently decoded by
+    PyYAML's BOM sniffing. The merge-expanded pair budget is counted on the
+    composed tree before any construction, so a merge ladder cannot multiply
+    the load. A non-mapping root (list/scalar) returns None as well.
     """
     try:
+        if isinstance(text, (bytes, bytearray)):
+            text = text.decode("utf-8")
         root = yaml.compose(text)
         if root is None:
             return None

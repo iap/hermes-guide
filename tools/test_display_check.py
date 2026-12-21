@@ -241,17 +241,40 @@ def main(argv: list[str]) -> int:
         for level in range(1, 23):
             bomb += f"b{level}: &b{level} {{<<: [*b{level - 1}, *b{level - 1}]}}\n"
         (bomb_home / "config.yaml").write_text(bomb, encoding="utf-8")
-        checks._store().clear()
-        checks._hermes_config_path = lambda: str(bomb_home / "config.yaml")
-        checks._display_home = lambda: str(bomb_home)
-        checks._display_config = orig_display_config
-        started = time.monotonic()
-        r = checks.check_display()
-        elapsed = time.monotonic() - started
-        expect("merge ladder config", r, "unknown", "CONFIG_UNREADABLE")
-        if elapsed > 5:
-            failures.append(f"merge ladder config: took {elapsed:.2f}s")
-        checks._store().clear()
+        orig_cfg_path = checks._hermes_config_path
+        try:
+            checks._store().clear()
+            checks._hermes_config_path = lambda: str(bomb_home / "config.yaml")
+            checks._display_home = lambda: str(bomb_home)
+            checks._display_config = orig_display_config
+            started = time.monotonic()
+            r = checks.check_display()
+            elapsed = time.monotonic() - started
+            expect("merge ladder config", r, "unknown", "CONFIG_UNREADABLE")
+            if elapsed > 5:
+                failures.append(f"merge ladder config: took {elapsed:.2f}s")
+        finally:
+            checks._hermes_config_path = orig_cfg_path
+            checks._store().clear()
+
+        # 2e8. A UTF-16 config.yaml is unreadable: Hermes opens it as UTF-8.
+        utf16_home = Path(td) / "utf16-home"
+        (utf16_home / "skins").mkdir(parents=True)
+        (utf16_home / "config.yaml").write_text("display:\n  skin: default\n", encoding="utf-16")
+        try:
+            checks._store().clear()
+            checks._hermes_config_path = lambda: str(utf16_home / "config.yaml")
+            checks._store()["config_path"] = str(utf16_home / "config.yaml")
+            cfg_path, cfg_data = checks._read_config()
+            if cfg_data is not None:
+                failures.append(f"utf-16 config: _read_config parsed it: {cfg_path}")
+            checks._display_home = lambda: str(utf16_home)
+            checks._display_config = orig_display_config
+            r = checks.check_display()
+            expect("utf-16 config", r, "unknown", "CONFIG_UNREADABLE")
+        finally:
+            checks._hermes_config_path = orig_cfg_path
+            checks._store().clear()
 
         # 3. Non-hex colors are flagged, and every offender is named.
         (skins / "bad.yaml").write_text(
