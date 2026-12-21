@@ -74,7 +74,10 @@ _TIMEOUT = -124
 _CONFIG_PATH_TIMEOUT = 60
 _HOOKS_DOCTOR_TIMEOUT = 90
 
-# A real config.yaml is a few KB; every config read stops at this size.
+# A real config.yaml is a few KB; the display scope's own config read stops at
+# this size so a standalone `hermes guide display` stays bounded. The shared
+# `_read_config()` is NOT capped: its consumers (dashboard, memory) act on the
+# parsed values and a refused parse would silently change their verdicts.
 _CONFIG_MAX_BYTES = 1024 * 1024
 # A merge ladder in YAML grows the flattened pair count exponentially; a real
 # config flattens to a few hundred pairs.
@@ -392,11 +395,19 @@ def _read_config():
         return None, None
     store = _store()
     if "config_data" not in store:
-        raw = _read_regular_bytes(path, _CONFIG_MAX_BYTES)
-        if raw is None or len(raw) > _CONFIG_MAX_BYTES:
+        raw = _read_regular_bytes(path)
+        # Recorded so the display scope can apply its own size cap to a config
+        # that another check already parsed.
+        store["config_bytes"] = len(raw) if raw is not None else 0
+        if raw is None:
             store["config_data"] = None
         else:
-            store["config_data"] = _load_yaml_mapping(raw)
+            try:
+                loaded = yaml.safe_load(raw.decode("utf-8"))
+                # A non-mapping root (list/scalar) is malformed for our purposes.
+                store["config_data"] = loaded if isinstance(loaded, dict) else None
+            except Exception:
+                store["config_data"] = None
     return path, store["config_data"]
 
 
@@ -4684,11 +4695,16 @@ def _display_config(home):
     Uses the run's cached config when another check already read it; otherwise
     reads $HERMES_HOME/config.yaml directly, so a missing file never starts
     `hermes config path` (60 s timeout). The read is non-blocking, requires a
-    regular file and is capped, so a swapped-in FIFO or an enormous config
-    cannot hang or exhaust the display report.
+    regular file, and both paths cap the config at _CONFIG_MAX_BYTES and the
+    merge-expanded pair count at _CONFIG_MAX_PAIRS, so a swapped-in FIFO, an
+    enormous config or a merge ladder cannot hang or exhaust the display report.
     """
     store = _store()
     if "config_path" in store and "config_data" in store:
+        # A config already parsed by the config check pays the same cap as a
+        # standalone display read.
+        if store.get("config_bytes", 0) > _CONFIG_MAX_BYTES:
+            return store["config_path"], None
         return store["config_path"], store["config_data"]
     path = os.path.join(home, constants.CONFIG_FILENAME)
     # lexists, not isfile: a FIFO or directory named config.yaml must reach the

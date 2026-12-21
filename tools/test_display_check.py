@@ -210,18 +210,17 @@ def main(argv: list[str]) -> int:
             r = checks.check_display()
             expect("oversized config", r, "unknown", "CONFIG_UNREADABLE")
 
-            # 2e6. _read_config() refuses the same oversized file before parsing,
-            # and the display scope then uses that cached (None) result without
-            # reading the file again: the file is gone, and a fresh read would
-            # report CONFIG_PATH_UNRESOLVED, not CONFIG_UNREADABLE.
+            # 2e6. The cached config from _read_config() is still checked against
+            # the cap, without reading the file again: the file is removed first,
+            # and a fresh read would report CONFIG_PATH_UNRESOLVED.
             orig_cfg_path = checks._hermes_config_path
             checks._store().clear()
             checks._hermes_config_path = lambda: str(big_home / "config.yaml")
             checks._store()["config_path"] = str(big_home / "config.yaml")
             try:
                 cfg_path, cfg_data = checks._read_config()
-                if cfg_data is not None:
-                    failures.append(f"oversized config: _read_config parsed it: {cfg_path}")
+                if cfg_data is None:
+                    failures.append(f"oversized config: _read_config did not parse it: {cfg_path}")
                 os.remove(big_home / "config.yaml")
                 checks._display_home = lambda: str(big_home)
                 checks._display_config = orig_display_config
