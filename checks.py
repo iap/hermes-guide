@@ -4482,8 +4482,13 @@ def check_dashboard():
 # rgba(), but the renderer silently leaves those uncolored.
 _SKIN_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _SKIN_HEX3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
-_SKIN_RGB_RE = re.compile(r"^rgb\(\s?[0-9]+,\s?[0-9]+,\s?[0-9]+\s?\)$")
-_SKIN_ANSI_RE = re.compile(r"^ansi256\(\s?[0-9]+\s?\)$")
+# The renderer matches in JavaScript (hermes-ink/src/ink/colorize.ts), and JS
+# \s is not Python \s: no U+0085 or C0 separators, and it does include U+FEFF.
+_JS_SPACE = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_SKIN_RGB_RE = re.compile(
+    rf"^rgb\({_JS_SPACE}?[0-9]+,{_JS_SPACE}?[0-9]+,{_JS_SPACE}?[0-9]+{_JS_SPACE}?\)$"
+)
+_SKIN_ANSI_RE = re.compile(rf"^ansi256\({_JS_SPACE}?[0-9]+{_JS_SPACE}?\)$")
 
 
 def _builtin_skin_names():
@@ -4539,12 +4544,12 @@ def _walk_skin_keys(node, loader, problems, visited=None):
         for key_node, value_node in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
                 if merge_seen:
-                    problems.append("repeated merge key `<<`")
+                    _add_problem(problems, "repeated merge key `<<`")
                 merge_seen = True
             elif isinstance(key_node, yaml.ScalarNode):
                 key = loader.construct_object(key_node, deep=True)
                 if key in seen:
-                    problems.append(f"duplicate key {key!r}")
+                    _add_problem(problems, f"duplicate key {_short_repr(key)}")
                 seen.add(key)
             _walk_skin_keys(value_node, loader, problems, visited)
     elif isinstance(node, yaml.SequenceNode):
@@ -4611,6 +4616,45 @@ def _display_home():
     return _hermes_home_from_library() or os.environ.get("HERMES_HOME")
 
 
+def _display_config(home):
+    """(path, data) for the display check: in-process only, never a subprocess.
+
+    Uses the run's cached config when another check already read it; otherwise
+    reads $HERMES_HOME/config.yaml directly, so a missing file never starts
+    `hermes config path` (60 s timeout).
+    """
+    store = _store()
+    if "config_path" in store and "config_data" in store:
+        return store["config_path"], store["config_data"]
+    path = os.path.join(home, constants.CONFIG_FILENAME)
+    if not os.path.isfile(path):
+        return None, None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            loaded = yaml.safe_load(fh)
+    except Exception:
+        return path, None
+    return path, loaded if isinstance(loaded, dict) else None
+
+
+def _is_link_or_junction(path):
+    """True for a symlink, or on Windows a junction/reparse point.
+
+    Python 3.11 has no os.path.isjunction and islink() does not see junctions.
+    """
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
 def _within_dir(path, root):
     """True when `path` is `root` or below it (case-insensitive on Windows)."""
     path, root = os.path.normcase(path), os.path.normcase(root)
@@ -4625,9 +4669,26 @@ def _plain_skin_name(name):
     return (
         bool(name)
         and name not in (".", "..")
+        and name.isprintable()
         and os.path.basename(name) == name
         and "\\" not in name  # POSIX basename does not split a Windows separator
     )
+
+
+# A hostile skin can repeat one alias to grow any diagnostic list; cap it.
+_MAX_REPORTED_PROBLEMS = 50
+
+
+def _short_repr(value, limit=60):
+    """repr() bounded to `limit` characters, for a diagnostic message."""
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _add_problem(problems, message):
+    """Append a diagnostic message while under the cap."""
+    if len(problems) < _MAX_REPORTED_PROBLEMS:
+        problems.append(message)
 
 
 def _skin_value_text(value):
@@ -4638,9 +4699,15 @@ def _skin_value_text(value):
     its type.
     """
     if value is None or isinstance(value, (str, int, float, bool)):
-        text = repr(value)
-        return text if len(text) <= 60 else text[:57] + "..."
+        return _short_repr(value)
     return f"<{type(value).__name__}>"
+
+
+def _skin_key_text(key):
+    """A color key safe for the text report: printable keys as-is, capped."""
+    if isinstance(key, str) and key.isprintable():
+        return key if len(key) <= 60 else key[:57] + "..."
+    return _short_repr(key)
 
 
 def _skin_color_problems(colors):
@@ -4649,14 +4716,14 @@ def _skin_color_problems(colors):
         return []
     if not isinstance(colors, dict):
         return ["colors is not a mapping"]
-    problems = []
+    problems: list[str] = []
     # Sort on str(): a YAML mapping may mix string keys with int/bool/null, and
     # sorted() on the raw keys raises TypeError before any value is checked.
-    for key, value in sorted(colors.items(), key=lambda item: str(item[0])):
+    for key, value in sorted(colors.items(), key=lambda item: _short_repr(item[0])):
         if not isinstance(key, str):
-            problems.append(f"{key!r}={_skin_value_text(value)} (key is not a string)")
+            _add_problem(problems, f"{key!r}={_skin_value_text(value)} (key is not a string)")
         elif not _skin_color_ok(value):
-            problems.append(f"{key}={_skin_value_text(value)}")
+            _add_problem(problems, f"{_skin_key_text(key)}={_skin_value_text(value)}")
     return problems
 
 
@@ -4675,13 +4742,13 @@ def check_display():
             "reason": "cannot resolve $HERMES_HOME",
             "detail": None,
         }
-    path, config = _read_config()
+    path, config = _display_config(home)
     if path is None:
         return {
             "id": "CONFIG_PATH_UNRESOLVED",
             "status": "unknown",
-            "reason": "`hermes config path` failed",
-            "detail": None,
+            "reason": "config.yaml was not found under $HERMES_HOME",
+            "detail": os.path.join(home, constants.CONFIG_FILENAME),
         }
     if not isinstance(config, dict):
         return {
@@ -4711,7 +4778,7 @@ def check_display():
     # reported before anything resolves it (realpath would stats the target
     # and an unavailable network share would stall the report), and the check
     # never quotes content from outside the skins dir.
-    if os.path.islink(skins_dir) or getattr(os.path, "isjunction", lambda p: False)(skins_dir):
+    if _is_link_or_junction(skins_dir):
         return {
             "id": "DISPLAY_SKIN_UNVERIFIED",
             "status": "unknown",
@@ -4725,10 +4792,7 @@ def check_display():
             "reason": f"skin {skin!r} lives in a skins directory outside $HERMES_HOME",
             "detail": user_file,
         }
-    is_link = os.path.islink(user_file) or getattr(os.path, "isjunction", lambda p: False)(
-        user_file
-    )
-    if is_link:
+    if _is_link_or_junction(user_file):
         return {
             "id": "DISPLAY_SKIN_UNVERIFIED",
             "status": "unknown",
@@ -4737,8 +4801,19 @@ def check_display():
         }
     if os.path.isfile(user_file):
         try:
-            # O_NOFOLLOW where the OS has it closes the swap-with-a-link race.
-            fd = os.open(user_file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            # O_NOFOLLOW where the OS has it closes the swap-with-a-link race;
+            # O_NONBLOCK keeps a swapped-in FIFO from blocking the open, and the
+            # descriptor is then required to be a regular file.
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(user_file, flags)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": f"skin {skin!r} is not a regular file",
+                    "detail": user_file,
+                }
             with os.fdopen(fd, "r", encoding="utf-8-sig") as handle:
                 text = handle.read()
             key_problems, expanded, aggregate = _skin_scan(text)

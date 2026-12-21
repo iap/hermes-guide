@@ -39,11 +39,12 @@ def main(argv: list[str]) -> int:
         home = Path(td) / "home"
         skins = home / "skins"
         skins.mkdir(parents=True)
+        orig_display_config = checks._display_config
 
         def run(config, builtin=("default", "slate"), home_dir=None):
             root = home_dir or home
             checks._display_home = lambda: str(root)
-            checks._read_config = lambda: (str(root / "config.yaml"), config)
+            checks._display_config = lambda h: (str(root / "config.yaml"), config)
             checks._builtin_skin_names = (
                 (lambda: set(builtin)) if builtin is not None else (lambda: None)
             )
@@ -140,6 +141,31 @@ def main(argv: list[str]) -> int:
             if "not-a-color" in str(r.get("detail")):
                 failures.append(f"path-like name {name!r}: read outside skins/: {r}")
 
+        # 2e2. A control character in the name would reach the text renderer.
+        r = run({"display": {"skin": "evil\x1b[31m"}})
+        expect("control-char name", r, "broken", "DISPLAY_SKIN_NAME_INVALID")
+
+        # 2e3. A missing config.yaml is reported in-process: no `hermes config path`.
+        cfgless = Path(td) / "cfgless"
+        (cfgless / "skins").mkdir(parents=True)
+        real_run_hermes = checks._run_hermes
+
+        def no_subprocess(*args, **kwargs):
+            raise AssertionError("display check spawned a subprocess")
+
+        checks._store().pop("config_path", None)
+        checks._store().pop("config_data", None)
+        checks._display_home = lambda: str(cfgless)
+        checks._display_config = orig_display_config
+        checks._run_hermes = no_subprocess
+        try:
+            r = checks.check_display()
+            expect("missing config is in-process", r, "unknown", "CONFIG_PATH_UNRESOLVED")
+        except AssertionError as exc:
+            failures.append(f"missing config: {exc}")
+        finally:
+            checks._run_hermes = real_run_hermes
+
         # 3. Non-hex colors are flagged, and every offender is named.
         (skins / "bad.yaml").write_text(
             "name: bad\ncolors:\n  ui_accent: red\n  banner_text: '#12345'\n",
@@ -178,6 +204,21 @@ def main(argv: list[str]) -> int:
         expect("alias bomb colors", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
         if "ui_accent=<list>" not in " ".join(r.get("detail") or []):
             failures.append(f"alias bomb: value not described by type: {r}")
+
+        # 3b3. The whitespace set is JavaScript's: U+0085 is not whitespace in
+        # JS, U+FEFF is.
+        ws_skin = (
+            "name: js-ws\n"
+            "colors:\n"
+            '  ui_accent: "rgb(\\N1,2,3)"\n'
+            '  banner_text: "rgb(\\uFEFF1,2,3)"\n'
+        )
+        (skins / "js-ws.yaml").write_text(ws_skin, encoding="utf-8")
+        r = run({"display": {"skin": "js-ws"}})
+        expect("js whitespace", r, "broken", "DISPLAY_SKIN_INVALID_COLORS")
+        ws_detail = " ".join(r.get("detail") or [])
+        if "ui_accent" not in ws_detail or "banner_text" in ws_detail:
+            failures.append(f"js whitespace: wrong offenders: {r}")
 
         # 3c. Upstream's ruamel parser rejects duplicate keys (PyYAML keeps the
         # last one), so this skin falls back to default upstream.
