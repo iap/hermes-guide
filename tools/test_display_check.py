@@ -211,6 +211,23 @@ def main(argv: list[str]) -> int:
         finally:
             checks._DISPLAY_CONFIG_MAX_BYTES = orig_cfg_max
 
+        # 2e6. The same cap applies when _read_config() already cached a config.
+        orig_cfg_max = checks._DISPLAY_CONFIG_MAX_BYTES
+        orig_cfg_path = checks._hermes_config_path
+        checks._DISPLAY_CONFIG_MAX_BYTES = 32
+        try:
+            checks._store().clear()
+            checks._hermes_config_path = lambda: str(big_home / "config.yaml")
+            checks._read_config()
+            checks._display_home = lambda: str(big_home)
+            checks._display_config = orig_display_config
+            r = checks.check_display()
+            expect("oversized cached config", r, "unknown", "CONFIG_UNREADABLE")
+        finally:
+            checks._hermes_config_path = orig_cfg_path
+            checks._DISPLAY_CONFIG_MAX_BYTES = orig_cfg_max
+            checks._store().clear()
+
         # 3. Non-hex colors are flagged, and every offender is named.
         (skins / "bad.yaml").write_text(
             "name: bad\ncolors:\n  ui_accent: red\n  banner_text: '#12345'\n",

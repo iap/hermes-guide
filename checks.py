@@ -357,6 +357,7 @@ def _read_config():
     store = _store()
     if "config_data" not in store:
         raw = _read_regular_bytes(path)
+        store["config_bytes"] = len(raw) if raw is not None else 0
         if raw is None:
             store["config_data"] = None
         else:
@@ -4658,6 +4659,9 @@ def _display_config(home):
     """
     store = _store()
     if "config_path" in store and "config_data" in store:
+        # The config check's cached read pays the same cap as a standalone one.
+        if store.get("config_bytes", 0) > _DISPLAY_CONFIG_MAX_BYTES:
+            return store["config_path"], None
         return store["config_path"], store["config_data"]
     path = os.path.join(home, constants.CONFIG_FILENAME)
     # lexists, not isfile: a FIFO or directory named config.yaml must reach the
