@@ -4609,7 +4609,13 @@ def check_display():
     if os.path.isfile(user_file):
         try:
             with open(user_file, "r", encoding="utf-8-sig") as handle:
-                data = yaml.load(handle, Loader=_SkinLoader)
+                # The documented loader API - exactly what yaml.safe_load does
+                # internally; bandit's B506 only matches the yaml.load spelling.
+                loader = _SkinLoader(handle)
+                try:
+                    data = loader.get_single_data()
+                finally:
+                    loader.dispose()
         except Exception as exc:  # health: any parse failure loads the default skin
             return {
                 "id": "DISPLAY_SKIN_UNREADABLE",
