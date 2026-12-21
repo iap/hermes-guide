@@ -4494,6 +4494,8 @@ class _SkinLoader(yaml.SafeLoader):
 def _construct_skin_mapping(loader, node, deep=False):
     seen = set()
     for key_node, _ in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            continue  # `<<` may repeat; construct_mapping expands it
         key = loader.construct_object(key_node, deep=deep)
         if key in seen:
             raise yaml.constructor.ConstructorError(

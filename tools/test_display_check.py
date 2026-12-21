@@ -150,6 +150,13 @@ def main(argv: list[str]) -> int:
         )
         expect("duplicate keys", run({"display": {"skin": "dup"}}), "broken", "DISPLAY_SKIN_UNREADABLE")
 
+        # 3d. YAML merge keys are valid (and may repeat); only explicit keys collide.
+        (skins / "merged.yaml").write_text(
+            "base: &p\n  ui_accent: '#61AFEF'\nname: merged\ncolors:\n  <<: *p\n  ui_ok: '#123456'\n",
+            encoding="utf-8",
+        )
+        expect("merge keys", run({"display": {"skin": "merged"}}), "healthy")
+
         # 4. An unparseable skin falls back upstream; it must be broken here.
         (skins / "broken.yaml").write_text("name: [unclosed\n", encoding="utf-8")
         expect(
