@@ -4637,6 +4637,15 @@ def check_display():
             with open(user_file, "r", encoding="utf-8-sig") as handle:
                 text = handle.read()
             key_problems = _skin_key_problems(text)
+            if key_problems:
+                # Report before safe_load: it expands merge aliases, which a
+                # deep merge ladder can make expensive on an invalid skin.
+                return {
+                    "id": "DISPLAY_SKIN_UNREADABLE",
+                    "status": "broken",
+                    "reason": f"skin {skin!r} has duplicate keys",
+                    "detail": key_problems,
+                }
             data = yaml.safe_load(text)
         except Exception as exc:  # health: any parse failure loads the default skin
             return {
@@ -4644,13 +4653,6 @@ def check_display():
                 "status": "broken",
                 "reason": f"skin {skin!r} does not parse ({type(exc).__name__})",
                 "detail": user_file,
-            }
-        if key_problems:
-            return {
-                "id": "DISPLAY_SKIN_UNREADABLE",
-                "status": "broken",
-                "reason": f"skin {skin!r} has duplicate keys",
-                "detail": key_problems,
             }
         # Upstream's loader accepts any mapping that has the key (`"name" in data`);
         # an empty name still loads, so do not require it to be truthy.
