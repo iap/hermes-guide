@@ -85,18 +85,26 @@ def main(argv: list[str]) -> int:
         )
         expect("rgb/ansi256 colors", run({"display": {"skin": "func-colors"}}), "healthy")
 
-        # 2c. An unknown ansi name and out-of-range components are not parseable.
+        # 2c. An unknown ansi name is not parseable. The renderer clamps rgb
+        # channels, ignores rgba alpha, and emits any ansi256 index, so those
+        # forms must not be reported.
         (skins / "range.yaml").write_text(
             "name: range\ncolors:\n  ui_accent: 'rgb(300,0,0)'\n  ui_ok: 'ansi256(999)'\n"
             "  ui_tool: 'ansi:chartreuse'\n",
             encoding="utf-8",
         )
         expect(
-            "out-of-range colors",
+            "unknown ansi name",
             run({"display": {"skin": "range"}}),
             "broken",
             "DISPLAY_SKIN_INVALID_COLORS",
         )
+        (skins / "clamped.yaml").write_text(
+            "name: clamped\ncolors:\n  ui_accent: 'rgb(300,0,0)'\n  ui_ok: 'ansi256(999)'\n"
+            "  ui_text: '#abc'\n  ui_border: '61AFEF'\n  ui_error: 'rgba(1,2,3,0.5)'\n",
+            encoding="utf-8",
+        )
+        expect("renderer-accepted forms", run({"display": {"skin": "clamped"}}), "healthy")
 
         # 2d. Mixed key types are reported, never a TypeError/CHECK_CRASHED.
         (skins / "numeric-key.yaml").write_text(
