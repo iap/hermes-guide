@@ -464,11 +464,14 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     ]
     check = _latest_check(data["checks"], "CodeRabbit")
     comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
-    latest = max(comments, key=lambda c: c["updated"]) if comments else None
+    # The summary comment carries the head it reviewed as `up to <sha>`; a later
+    # chat reply must not hide it, so scan newest first for the newest match.
     up_to = None
-    if latest:
-        ups = CR_UP_TO_RE.findall(latest["body"] or "")
-        up_to = ups[-1] if ups else None
+    for c in sorted(comments, key=lambda c: c["updated"], reverse=True):
+        ups = CR_UP_TO_RE.findall(c["body"] or "")
+        if ups:
+            up_to = ups[-1]
+            break
     # A later chat reply must not erase a rate-limit refusal: read the newest
     # rate-limit notice on its own, and measure its reset from the immutable
     # created time (an edit must not move the retry time).
@@ -501,6 +504,10 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     if open_threads or blocking:
         state = "findings"
     elif on_head and check_ok:
+        state = "clean"
+    elif check_ok and _head_bound(up_to, data["head"]):
+        # A comment-only review with no findings posts no review row: the
+        # head-bound check-run plus the summary's `up to` sha are the record.
         state = "clean"
     elif check_ok:
         state = "record-mismatch"
@@ -885,6 +892,75 @@ def _selftest() -> int:
             now,
         )["state"],
         "record-mismatch",
+    )
+    case(
+        "comment-only clean review without a review row",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "Security architecture risk: Low · up to 012345 · Partial coverage",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "green check with a stale summary sha stays record-mismatch",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "up to `fedcba98`",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "chat reply after summary keeps the head-bound up-to",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "up to `012345`",
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "Here is how the trigger gate works: ...",
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
     )
 
     case(

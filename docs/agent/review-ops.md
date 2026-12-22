@@ -190,8 +190,10 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      current verdict (see the head-binding table).
    - A trigger comment is not a review. Wait for that bot's own record on this
      head (CodeRabbit: its review row plus a `CodeRabbit` check-run with
-     conclusion `success`; Qodo: a review row or summary comment from its
-     login).
+     conclusion `success`, or - for a comment-only review with no findings,
+     which posts no review row - the `CodeRabbit` check-run on the head whose
+     summary comment is `up to` this head; Qodo: a review row or summary
+     comment from its login).
    - A `skipped` check is not a review, and its meaning depends on the trigger
      history. With automatic reviews off and no trigger on this head, it is the
      normal unqueued state: once Qodo and Greptile are clean on the head,
@@ -208,8 +210,10 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    - A silent bot is "not heard," never "clean," and never a reason to
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
-     malformed command, bot down); (b) check-run `success` but no review row -
-     record mismatch; (c) check-run `skipped`/`neutral` - not queued (auto
+     malformed command, bot down); (b) check-run `success` but no review row - record mismatch unless the
+     summary comment's `up to` sha is the current head (a comment-only review
+     with no findings posts no review row; `review_state.py` treats that as
+     clean); (c) check-run `skipped`/`neutral` - not queued (auto
      review off), rate limit, or refusal; (d) nothing at all - wait one polling
      window (default 15 minutes) first. Only (a)-(c) escalate; (d) waits.
 
