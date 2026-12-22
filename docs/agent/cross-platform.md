@@ -26,48 +26,66 @@ passed, failed, or were not run in the PR body. See
 [deep-ops.md — OS labels](deep-ops.md#os-labels-environment-and-assist-axes)
 for the two-axis model and label ownership.
 
+## Installer support
+
+- Native Windows and NixOS WSL use the supported standard installer (Tier 1).
+  Check WSL separately, for example with `wsl -d nixos`. The standard
+  install in NixOS WSL is mutable, with plugins under `~/.hermes/plugins/<name>/`.
+- The Nix bundle is best-effort (Tier 2) and immutable. It uses `uv2nix` at
+  build time only. Keep its store layout separate from the standard install.
+- POSIX hosts use the standard installer. The Intel macOS host runs the
+  plugin locally and Ubuntu runs in CI. See the
+  [host limitations](deep-ops.md#host-limitation-register) before an update.
+
 ## Rules
 
-### 1. Platform-specific code only on verified OS; cross-platform changes may proceed with a verify label
-Platform-specific code for an OS you cannot verify is not changed. If you are on Windows, do NOT modify POSIX-only code paths. Cross-platform code may change on a branch; once the PR exists, add `needs:os-verify` and request verification when another target still needs it.
+### 1. Respect platform ownership
+
+Only edit platform-owned code on a host that can verify it. From Windows,
+leave POSIX-only shell and permission logic to a POSIX host. From POSIX,
+leave Windows paths and Windows-specific `sys.platform` branches to Windows.
+Shared code can change on a branch. Follow the
+[claim tiers](deep-ops.md#three-claim-tiers) for verification.
 
 ### 2. Use platform-agnostic patterns
 - **Paths**: Use `pathlib.Path` or `os.path.join()`. Never hardcode separators.
 - **Binaries**: Node is at `<entry>/bin/node` on POSIX, `<entry>/node.exe` on Windows.
 - **Line endings**: `.gitattributes` already sets `* text=auto eol=lf` and `*.sh text eol=lf`; new binary or script types need matching entries.
-- **Subprocess**: Use `subprocess.run` with list args.
+- Pass a list of arguments to `subprocess.run` without `shell=True`.
 - **File ops**: `os.makedirs(..., exist_ok=True)` before writing to nested paths.
 
 ### 3. Test on your platform, verify on others
-- Run full test suite before pushing
-- Add `needs:os-verify` if you couldn't verify on all target platforms
-- CI runs on Ubuntu + Windows, but Windows skips mypy, the plugin doctor, the tap smoke test, the host-pressure probe, the CLI-resolution test, the isolated-home gateway health probe, and the citation/install-scan checks (Linux-gated per `reusable-ci.yml`; list is non-exhaustive); macOS Intel runs hermetic gates only on full-gate runs
-- `needs:os-verify` is required when any affected target still lacks behavioral verification, including macOS; a Linux-only change with no other affected target (for example `tools/test_host_pressure_probe.py`) does not need it
+
+Run the [full regression suite](deep-ops.md#running-regression-tests) for
+your platform before pushing. Record any checks that could not run.
+Check [reusable CI](../../.github/workflows/reusable-ci.yml) for coverage.
+Some tests, including plugin doctor and the tap smoke test, run only on
+Linux in CI. The Intel macOS job runs the hermetic tier on full runs.
 
 ### 4. Label your PR correctly
-Every PR MUST have at least one OS label. If you could only verify on one platform, add `needs:os-verify`.
+
+Every PR needs an OS label. Request another host when an affected target
+still lacks behavioral verification, including macOS. A Linux-only change
+verified on Linux needs no additional handoff.
 
 ### 5. Agent handoff protocol
-When handing off to an agent on another device:
-1. Document what was changed and what needs verification
-2. List specific test commands to run
-3. Note OS-specific assumptions
-4. Add `needs:os-verify` plus the `assist:*` label for the target OS
-5. Receiving agent runs the commands and records failures or `not run` checks in the PR. If all requested checks pass, it adds its OS label and removes its own `assist:*` label; otherwise it leaves the `assist:*` label in place. Remove `needs:os-verify` only after a passing confirmation removes the last `assist:*` label: one device confirming does not clear another device's outstanding request, and a failed run clears neither label
+
+Follow the [handoff procedure](deep-ops.md#os-labels-environment-and-assist-axes)
+for requests, evidence and label removal across multiple targets.
 
 ### 6. Common pitfalls
-- `python3` not on PATH on Windows — use `python` or `uv run python`
+- `python3` not on PATH on Windows — use `python` or `uv run --no-sync python`
 - CRLF line endings on Windows — `.gitattributes` already sets `* text=auto eol=lf` and `*.sh text eol=lf`; new binary or script types need matching entries
 - MSYS paths don't work with native Windows tools — use `C:/Users/...` forward-slash paths
-- Commit signatures must verify `G` — check with `git log --format='%h %G?'`
+- Check local signatures with `git log --format='%h %G?'` (`G` for a good signature). Use [GitHub's verdict](deep-ops.md#commit-signing) for web-flow commits.
 - Node binary: POSIX `<entry>/bin/node`, Windows `<entry>/node.exe`
 - facts.json: `<hermes home>/tools/facts.json` (legacy, tracks node) vs `<hermes home>/installs/<key>/facts.json` (PM-era, may only track venv)
 
 ## Evaluation Checklist
-- [ ] All tests pass on your platform
+- [ ] All applicable tests pass on your platform and any skips are documented
 - [ ] OS label(s) applied
-- [ ] `needs:os-verify` added if not verified on all target platforms
+- [ ] Outstanding host checks have `needs:os-verify` and the matching `assist:*` requests
 - [ ] No hardcoded absolute paths
 - [ ] No platform-specific assumptions in shared code
-- [ ] Commit signatures verify `G`
-- [ ] PR body follows format: 1-line summary, max 6 bullets, 1-line validation
+- [ ] Commit signatures verified
+- [ ] [PR template](../../.github/PULL_REQUEST_TEMPLATE.md) includes the verifying host, validation table and any missing checks

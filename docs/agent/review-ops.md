@@ -243,8 +243,8 @@ All of these hold. The trigger gate is necessary, not sufficient:
 
 - One credit per round, one round per batch of fixes: the commits answering
   one review, pushed together.
-- Fold cheap heads into the next round: a docs tweak, a typo, a rebase earns
-  its own round only when it is the last change before merge.
+- Batch minor fixes and any required base merge before the next round.
+  Request a separate review only if this is the final change before merge.
 - Never rebase or merge between the last review and the merge. If the branch
   must move, the round restarts.
 - At most one CodeRabbit trigger in flight per PR, and at most two across all
