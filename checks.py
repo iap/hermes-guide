@@ -4711,6 +4711,9 @@ def _flattened_pairs(node, sizes, budget):
                 merged += _flattened_pairs(value_node, sizes, budget)
             else:
                 own += 1
+                # A complex key is constructed before PyYAML rejects it as
+                # unhashable, so its subtree counts against the budget too.
+                _flattened_pairs(key_node, sizes, budget)
             _flattened_pairs(value_node, sizes, budget)
         total = own + merged
         budget[0] = max(budget[0], total)

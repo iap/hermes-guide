@@ -485,6 +485,15 @@ def main(argv: list[str]) -> int:
         (skins / "bomb.yaml").write_text("\n".join(bomb) + "\n", encoding="utf-8")
         expect("merge ladder", run({"display": {"skin": "bomb"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
 
+        # 3h2. A merge ladder in a complex KEY position is counted too: PyYAML
+        # constructs the key before rejecting it as unhashable.
+        key_bomb = ["name: key-bomb", "colors:", "  ui_accent: '#61AFEF'"]
+        key_bomb.append("&k0 {x: value}: 1")
+        for i in range(1, 21):
+            key_bomb.append(f"&k{i} {{<<: [*k{i-1}, *k{i-1}]}}: 1")
+        (skins / "key-bomb.yaml").write_text("\n".join(key_bomb) + "\n", encoding="utf-8")
+        expect("merge ladder key", run({"display": {"skin": "key-bomb"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
+
         # 3i. A recursive anchor loads upstream; it must not be a crash.
         (skins / "cyclic.yaml").write_text(
             "name: cyclic\nextra: &x {self: *x}\n", encoding="utf-8"
