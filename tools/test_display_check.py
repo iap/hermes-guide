@@ -312,6 +312,21 @@ def main(argv: list[str]) -> int:
             checks._display_config = orig_display_config
             r = checks.check_display()
             expect("parent-child merge config", r, "healthy")
+
+            # A mapping whose merge source contains an ordinary recursive
+            # value is finite: PyYAML does not follow values during flattening.
+            (cycle_home / "config.yaml").write_text(
+                "display:\n  skin: default\na: &a {<<: {self: *a}}\n",
+                encoding="utf-8",
+            )
+            checks._store().clear()
+            checks._hermes_config_path = lambda: str(cycle_home / "config.yaml")
+            checks._display_home = lambda: str(cycle_home)
+            checks._display_config = orig_display_config
+            r = checks.check_display()
+            expect("recursive merge value config", r, "healthy")
+            if checks._read_config()[1] is None:
+                failures.append("recursive merge value config: _read_config refused it")
         finally:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()
@@ -543,6 +558,12 @@ def main(argv: list[str]) -> int:
             encoding="utf-8",
         )
         expect("parent-child merge skin", run({"display": {"skin": "parent-merge"}}), "healthy")
+        (skins / "recursive-merge.yaml").write_text(
+            "name: recursive-merge\ncolors:\n  ui_accent: '#61AFEF'\n"
+            "a: &a {<<: {self: *a}}\n",
+            encoding="utf-8",
+        )
+        expect("recursive merge skin", run({"display": {"skin": "recursive-merge"}}), "healthy")
 
         # 3i. A recursive anchor loads upstream; it must not be a crash.
         (skins / "cyclic.yaml").write_text(
