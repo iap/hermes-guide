@@ -398,7 +398,7 @@ def _read_config_source(path, limit=None):
         os.close(fd)
         return None, None, 0
     try:
-        handle = os.fdopen(fd, "r", encoding="utf-8")
+        handle = os.fdopen(fd, "rb")
     except OSError:
         os.close(fd)
         return None, None, size
@@ -407,16 +407,19 @@ def _read_config_source(path, limit=None):
             if limit is not None and size > limit:
                 return None, None, size
             if limit is not None:
-                text = handle.read(limit + 1)
-                if len(text.encode("utf-8")) > limit:
+                # Raw bytes, not decoded characters: text-mode newline
+                # normalization would shrink a CRLF file below its real size.
+                raw = handle.read(limit + 1)
+                if len(raw) > limit:
                     return None, None, size
-                data, refusal = _parse_config(text)
+                data, refusal = _parse_config(raw.decode("utf-8"))
             else:
-                data, refusal = _parse_config(handle)
-                # Record what was consumed, not the size sampled before
-                # reading: a writer can grow the file during the parse.
-                with suppress(OSError):
-                    size = max(size, handle.tell())
+                with io.TextIOWrapper(handle, encoding="utf-8") as text_handle:
+                    data, refusal = _parse_config(text_handle)
+                    # Record what was consumed, not the size sampled before
+                    # reading: a writer can grow the file during the parse.
+                    with suppress(OSError):
+                        size = max(size, text_handle.tell())
     except (OSError, UnicodeDecodeError):
         return None, None, size
     return data, refusal, size
@@ -4734,64 +4737,88 @@ def _merge_cycle(node, visiting, done):
     return False
 
 
-def _flattened_pairs(node, sizes, budget, active=None, merge_done=None):
-    """Pairs a mapping holds after PyYAML's merge expansion, memoized.
+def _merge_pairs(node, sizes, budget, active, merge_done):
+    """Pairs a merge value contributes: a mapping or a sequence of mappings."""
+    if isinstance(node, yaml.MappingNode):
+        return _mapping_pairs(node, sizes, budget, active, merge_done)
+    if isinstance(node, yaml.SequenceNode):
+        if id(node) in active:
+            return 0
+        active.add(id(node))
+        try:
+            return sum(
+                _merge_pairs(child, sizes, budget, active, merge_done)
+                for child in node.value
+            )
+        finally:
+            active.discard(id(node))
+    return 0
+
+
+def _mapping_pairs(node, sizes, budget, active, merge_done):
+    """Own plus merge-expanded pairs of one mapping, memoized.
+
+    Merge sources are counted through their own merge keys only; their
+    ordinary children are not walked here. A child that merges an active
+    mapping therefore never sees an incomplete 0: the parent's total is final
+    before any ordinary child is counted.
 
     flatten_mapping copies each merged anchor's pairs into the target, so a
-    merge ladder grows exponentially. Sequence aliases are constructed once per
-    node and do not multiply, and a recursive alias contributes 0 (the loader
-    constructs it once).
-
-    A merge cycle (merge keys recursing back into a mapping being flattened)
-    has no finite count; it marks the budget exceeded instead. A child that
-    merges its parent is not a cycle: PyYAML flattens a mapping before it
-    constructs its values.
+    merge ladder grows exponentially. A merge cycle (merge keys recursing back
+    into a mapping being flattened) has no finite count; it marks the budget
+    exceeded instead.
     """
-    if active is None:
-        active = set()
-    if merge_done is None:
-        merge_done = set()
     if id(node) in sizes:
         return sizes[id(node)]
     if id(node) in active:
         return 0
+    if _merge_cycle(node, set(), merge_done):
+        budget[0] = budget[1] = max(_CONFIG_MAX_PAIRS, _SKIN_MAX_PAIRS) + 1
     active.add(id(node))
     try:
-        if isinstance(node, yaml.MappingNode):
-            if _merge_cycle(node, set(), merge_done):
-                budget[0] = budget[1] = max(_CONFIG_MAX_PAIRS, _SKIN_MAX_PAIRS) + 1
-            own = 0
-            merged = 0
-            for key_node, value_node in node.value:
-                if key_node.tag == "tag:yaml.org,2002:merge":
-                    merged += _flattened_pairs(value_node, sizes, budget, active, merge_done)
-                else:
-                    own += 1
-            total = own + merged
-            budget[0] = max(budget[0], total)
-            budget[1] += total
-            # Final before the children are walked: PyYAML flattens this
-            # mapping before it constructs anything inside it, so a child that
-            # merges this mapping counts its full total.
-            sizes[id(node)] = total
-            for key_node, value_node in node.value:
-                if key_node.tag != "tag:yaml.org,2002:merge":
-                    # A complex key is constructed before PyYAML rejects it as
-                    # unhashable, so its subtree counts against the budget too.
-                    _flattened_pairs(key_node, sizes, budget, active, merge_done)
-                _flattened_pairs(value_node, sizes, budget, active, merge_done)
-        elif isinstance(node, yaml.SequenceNode):
-            total = sum(
-                _flattened_pairs(child, sizes, budget, active, merge_done)
-                for child in node.value
-            )
-            sizes[id(node)] = total
-        else:
-            total = 1
-            sizes[id(node)] = total
+        own = 0
+        merged = 0
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                merged += _merge_pairs(value_node, sizes, budget, active, merge_done)
+            else:
+                own += 1
+        total = own + merged
     finally:
         active.discard(id(node))
+    sizes[id(node)] = total
+    budget[0] = max(budget[0], total)
+    budget[1] += total
     return total
+
+
+def _walk_pairs(node, sizes, budget, seen, merge_done):
+    """Count every mapping in the composed tree (aliases once)."""
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, yaml.MappingNode):
+        _mapping_pairs(node, sizes, budget, set(), merge_done)
+        for key_node, value_node in node.value:
+            if key_node.tag != "tag:yaml.org,2002:merge":
+                # A complex key is constructed before PyYAML rejects it as
+                # unhashable, so its subtree counts against the budget too.
+                _walk_pairs(key_node, sizes, budget, seen, merge_done)
+            _walk_pairs(value_node, sizes, budget, seen, merge_done)
+    elif isinstance(node, yaml.SequenceNode):
+        for child in node.value:
+            _walk_pairs(child, sizes, budget, seen, merge_done)
+
+
+def _flattened_pairs(node, sizes, budget):
+    """Budget every mapping's merge-expanded pair count in the tree.
+
+    PyYAML flattens a mapping before it constructs its values, so a child that
+    merges its parent is finite; only merge cycles are refused. Sequence
+    aliases are constructed once per node and do not multiply, and a recursive
+    alias contributes 0 (the loader constructs it once).
+    """
+    _walk_pairs(node, sizes, budget, set(), set())
 
 
 # The TUI colorizer's named ANSI colors (its ansi:<name> switch).

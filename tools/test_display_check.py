@@ -222,6 +222,28 @@ def main(argv: list[str]) -> int:
             r = checks.check_display()
             expect("oversized config", r, "unknown", "CONFIG_UNREADABLE")
 
+            # 2e5b. The cap counts raw bytes, not newline-normalized text: a
+            # CRLF file that grew after the size check is still refused.
+            crlf_home = Path(td) / "crlf-home"
+            (crlf_home / "skins").mkdir(parents=True)
+            (crlf_home / "config.yaml").write_bytes(
+                b"display:\r\n  skin: default\r\n#x\r\n#y\r\n"
+            )
+            real_fstat = checks.os.fstat
+
+            def small_size(fd):
+                st = real_fstat(fd)
+                return os.stat_result((*tuple(st)[:6], 32, *tuple(st)[7:]))
+
+            checks.os.fstat = small_size
+            try:
+                checks._display_home = lambda: str(crlf_home)
+                checks._display_config = orig_display_config
+                r = checks.check_display()
+                expect("crlf oversized config", r, "unknown", "CONFIG_UNREADABLE")
+            finally:
+                checks.os.fstat = real_fstat
+
             # 2e6. The cached config from _read_config() is still checked against
             # the cap, without reading the file again: the file is removed first,
             # and a fresh read would report CONFIG_PATH_UNRESOLVED.
@@ -346,6 +368,26 @@ def main(argv: list[str]) -> int:
                 checks._display_config = orig_display_config
                 r = checks.check_display()
                 expect(f"nested parent merge depth {depth}", r, expected)
+
+            # A child of a merge source that merges the active caller must see
+            # the caller's full total, not 0: depth 12 has aggregate 32755
+            # (accepted) and depth 14 has aggregate 131057 (refused).
+            for depth, expected in ((12, "healthy"), (14, "unknown")):
+                chain = ["display:", "  skin: default", "p: &p", "  <<: &s",
+                         "    child: &c0", "      <<: [*p, *p]"]
+                for i in range(1, depth + 1):
+                    indent = "    " + "  " * i
+                    chain.append(indent + f"child: &c{i}")
+                    chain.append(indent + f"  <<: [*c{i-1}, *c{i-1}]")
+                (cycle_home / "config.yaml").write_text(
+                    "\n".join(chain) + "\n", encoding="utf-8"
+                )
+                checks._store().clear()
+                checks._hermes_config_path = lambda: str(cycle_home / "config.yaml")
+                checks._display_home = lambda: str(cycle_home)
+                checks._display_config = orig_display_config
+                r = checks.check_display()
+                expect(f"merge source child depth {depth}", r, expected)
         finally:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()
