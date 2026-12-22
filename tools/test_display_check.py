@@ -328,15 +328,15 @@ def main(argv: list[str]) -> int:
             if checks._read_config()[1] is None:
                 failures.append("recursive merge value config: _read_config refused it")
 
-            # Nested children merging their ancestors double the pair count per
-            # level: the parent's total must be final before its children are
-            # walked. Depth 12 is 8191 pairs (accepted), depth 16 is 131071.
+            # A nested chain of children merging their ancestor doubles the
+            # pair count per level: the parent's total must be final before its
+            # children are walked. Depth 12 is 12287 pairs (accepted), depth
+            # 16 is 196607.
             for depth, expected in ((12, "healthy"), (16, "unknown")):
-                nested = ["display:\n  skin: default", "a0: &a0 {x: 1}"]
+                nested = ["display:", "  skin: default", "a0: &a0", "  x: 1"]
                 for i in range(1, depth + 1):
-                    nested.append(
-                        f"a{i}: &a{i} {{<<: [*a{i-1}, *a{i-1}], child: *a{i-1}}}"
-                    )
+                    nested.append("  " * i + f"child: &a{i}")
+                    nested.append("  " * (i + 1) + f"<<: [*a{i-1}, *a{i-1}]")
                 (cycle_home / "config.yaml").write_text(
                     "\n".join(nested) + "\n", encoding="utf-8"
                 )
