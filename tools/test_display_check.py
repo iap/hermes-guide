@@ -677,6 +677,26 @@ def main(argv: list[str]) -> int:
                 "DISPLAY_SKIN_UNVERIFIED",
             )
 
+        # 3j4. The open itself refuses a link (the swap-after-check race): POSIX
+        # maps O_NOFOLLOW's ELOOP to a link; Windows opens the reparse point
+        # with FILE_FLAG_OPEN_REPARSE_POINT and never follows it.
+        fd, is_link = checks._open_skin_fd(str(skins / "mine.yaml"))
+        if fd is None or is_link:
+            failures.append(f"open_skin_fd regular: fd={fd} is_link={is_link}")
+        else:
+            os.close(fd)
+        direct_link = Path(td) / "direct-link.yaml"
+        try:
+            direct_link.symlink_to(outside)
+        except OSError:
+            pass  # Windows without symlink privilege
+        else:
+            fd, is_link = checks._open_skin_fd(str(direct_link))
+            if fd is not None:
+                os.close(fd)
+            if not is_link:
+                failures.append("open_skin_fd followed a symlink")
+
         # 3j2. A directory link inside skins/ must not carry the read outside.
         outside_dir = Path(td) / "outside-dir"
         outside_dir.mkdir()

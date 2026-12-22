@@ -4898,6 +4898,91 @@ def _is_link_or_junction(path):
     return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
+def _open_skin_fd(path):
+    """(fd, is_link) for a skin file, never following a final-component link.
+
+    POSIX opens with O_NOFOLLOW and maps ELOOP to a link. Windows has no
+    O_NOFOLLOW: it opens the reparse point itself with
+    FILE_FLAG_OPEN_REPARSE_POINT and reports it as a link when its attributes
+    carry FILE_ATTRIBUTE_REPARSE_POINT, so a symlink swapped in after the path
+    check is never followed. Raises OSError when the file cannot be opened.
+    """
+    if os.name != "nt":
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        try:
+            return os.open(path, flags), False
+        except OSError as exc:
+            if exc.errno == _errno.ELOOP:
+                return None, True
+            raise
+    return _open_skin_fd_windows(path)
+
+
+def _open_skin_fd_windows(path):
+    """Windows no-follow open via CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        raise OSError(_errno.ENOSYS, "no windll")
+    kernel32 = windll.kernel32
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+
+    class _AttributeTagInfo(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+
+    handle = kernel32.CreateFileW(
+        path,
+        0x80000000,  # GENERIC_READ
+        0x7,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        None,
+        3,  # OPEN_EXISTING
+        0x00200000,  # FILE_FLAG_OPEN_REPARSE_POINT
+        None,
+    )
+    if not handle or handle == wintypes.HANDLE(-1).value:
+        raise OSError(kernel32.GetLastError(), f"CreateFileW failed for {path}")
+    try:
+        info = _AttributeTagInfo()
+        if not kernel32.GetFileInformationByHandleEx(
+            handle, 9, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            raise OSError(kernel32.GetLastError(), f"GetFileInformationByHandleEx failed for {path}")
+        if info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            return None, True
+        open_osfhandle = getattr(msvcrt, "open_osfhandle")
+        fd = open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        handle = None  # the descriptor owns the handle now
+        return fd, False
+    finally:
+        if handle is not None:
+            kernel32.CloseHandle(handle)
+
+
 def _within_dir(path, root):
     """True when `path` is `root` or below it (case-insensitive on Windows)."""
     path, root = os.path.normcase(path), os.path.normcase(root)
@@ -5057,11 +5142,18 @@ def check_display():
     # regular-file check below instead of falling through to built-in lookup.
     if os.path.lexists(user_file):
         try:
-            # O_NOFOLLOW where the OS has it closes the swap-with-a-link race;
-            # O_NONBLOCK keeps a swapped-in FIFO from blocking the open, and the
-            # descriptor is then required to be a regular file.
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(user_file, flags)
+            # The open itself must not follow a link swapped in after the checks
+            # above (O_NOFOLLOW on POSIX, FILE_FLAG_OPEN_REPARSE_POINT on
+            # Windows); O_NONBLOCK keeps a swapped-in FIFO from blocking the
+            # open, and the descriptor is then required to be a regular file.
+            fd, is_link = _open_skin_fd(user_file)
+            if is_link:
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": f"skin {skin!r} is a link; not followed",
+                    "detail": user_file,
+                }
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 os.close(fd)
                 return {
