@@ -4767,23 +4767,30 @@ def _flattened_pairs(node, sizes, budget, active=None, merge_done=None):
                     merged += _flattened_pairs(value_node, sizes, budget, active, merge_done)
                 else:
                     own += 1
+            total = own + merged
+            budget[0] = max(budget[0], total)
+            budget[1] += total
+            # Final before the children are walked: PyYAML flattens this
+            # mapping before it constructs anything inside it, so a child that
+            # merges this mapping counts its full total.
+            sizes[id(node)] = total
+            for key_node, value_node in node.value:
+                if key_node.tag != "tag:yaml.org,2002:merge":
                     # A complex key is constructed before PyYAML rejects it as
                     # unhashable, so its subtree counts against the budget too.
                     _flattened_pairs(key_node, sizes, budget, active, merge_done)
                 _flattened_pairs(value_node, sizes, budget, active, merge_done)
-            total = own + merged
-            budget[0] = max(budget[0], total)
-            budget[1] += total
         elif isinstance(node, yaml.SequenceNode):
             total = sum(
                 _flattened_pairs(child, sizes, budget, active, merge_done)
                 for child in node.value
             )
+            sizes[id(node)] = total
         else:
             total = 1
+            sizes[id(node)] = total
     finally:
         active.discard(id(node))
-    sizes[id(node)] = total
     return total
 
 

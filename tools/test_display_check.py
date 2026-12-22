@@ -327,6 +327,25 @@ def main(argv: list[str]) -> int:
             expect("recursive merge value config", r, "healthy")
             if checks._read_config()[1] is None:
                 failures.append("recursive merge value config: _read_config refused it")
+
+            # Nested children merging their ancestors double the pair count per
+            # level: the parent's total must be final before its children are
+            # walked. Depth 12 is 8191 pairs (accepted), depth 16 is 131071.
+            for depth, expected in ((12, "healthy"), (16, "unknown")):
+                nested = ["display:\n  skin: default", "a0: &a0 {x: 1}"]
+                for i in range(1, depth + 1):
+                    nested.append(
+                        f"a{i}: &a{i} {{<<: [*a{i-1}, *a{i-1}], child: *a{i-1}}}"
+                    )
+                (cycle_home / "config.yaml").write_text(
+                    "\n".join(nested) + "\n", encoding="utf-8"
+                )
+                checks._store().clear()
+                checks._hermes_config_path = lambda: str(cycle_home / "config.yaml")
+                checks._display_home = lambda: str(cycle_home)
+                checks._display_config = orig_display_config
+                r = checks.check_display()
+                expect(f"nested parent merge depth {depth}", r, expected)
         finally:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()
