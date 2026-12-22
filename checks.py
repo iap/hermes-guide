@@ -5150,10 +5150,10 @@ def check_display():
             try:
                 fd, is_link = _open_skin_fd(user_file)
             except OSError as exc:
-                if exc.errno == _errno.ENOENT:
+                if exc.errno in (_errno.ENOENT, _errno.ENOTDIR):
                     # The entry vanished between lexists() and the open (or a
-                    # swapped-in directory link no longer contains it): not a
-                    # broken skin.
+                    # path component became a file or a swapped-in directory
+                    # link no longer contains it): not a broken skin.
                     return {
                         "id": "DISPLAY_SKIN_UNVERIFIED",
                         "status": "unknown",

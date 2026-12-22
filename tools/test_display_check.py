@@ -715,6 +715,13 @@ def main(argv: list[str]) -> int:
                 "unknown",
                 "DISPLAY_SKIN_UNVERIFIED",
             )
+            checks._open_skin_fd = _raise(NotADirectoryError(20, "not a dir"))
+            expect(
+                "replaced directory skin",
+                run({"display": {"skin": "mine"}}),
+                "unknown",
+                "DISPLAY_SKIN_UNVERIFIED",
+            )
             checks._open_skin_fd = _raise(PermissionError(13, "denied"))
             expect(
                 "denied skin",
