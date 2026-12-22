@@ -28,13 +28,19 @@ for the two-axis model and label ownership.
 
 ## Installer support
 
-- Native Windows and NixOS WSL use the supported standard installer (Tier 1).
-  Check WSL separately, for example with `wsl -d nixos`. The standard
-  install in NixOS WSL is mutable, with plugins under `~/.hermes/plugins/<name>/`.
-- The Nix bundle is best-effort (Tier 2) and immutable. It uses `uv2nix` at
-  build time only. Keep its store layout separate from the standard install.
-- POSIX hosts use the standard installer. The Intel macOS host runs the
-  plugin locally and Ubuntu runs in CI. See the
+- **Native Windows (Tier 1).** Use the standard
+  [PowerShell installer command](https://github.com/NousResearch/hermes-agent/blob/4616e518448c79ea162ebf652e6546025042a4d8/README.md#L43-L50)
+  for `install.ps1`. Keep Windows and WSL checks separate.
+- **NixOS WSL (Tier 1).** Use the standard
+  [`install.sh` route](https://github.com/NousResearch/hermes-agent/blob/4616e518448c79ea162ebf652e6546025042a4d8/README.md#L37-L41)
+  inside WSL (`wsl -d nixos`). This install is mutable. Verify plugins under
+  `~/.hermes/plugins/<name>/`. Do not look for them in `/nix/store/`.
+- **Nix bundle (Tier 2, best-effort).** The bundle in `/nix/store/` is
+  immutable and uses `uv2nix` at build time only.
+- **POSIX (macOS/Linux).** Use the same `install.sh` route as WSL. See
+  [installing-hermes](../../skills/installing-hermes/SKILL.md#the-four-routes)
+  for the download and review steps. The Intel macOS host runs the plugin
+  locally and Ubuntu runs in CI. Check the
   [host limitations](deep-ops.md#host-limitation-register) before an update.
 
 ## Rules
