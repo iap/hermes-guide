@@ -208,14 +208,19 @@ def case_user_auth_env_flagged(td: Path) -> None:
 
 
 def case_refused_config_merge_ladder(td: Path) -> None:
-    """A merge-ladder config refusal -> unknown, never the default limits."""
+    """A merge-ladder config refusal -> limits unverified, content checks run."""
     bomb = "memory: {}\nb0: &b0 {x: value}\n"
     for level in range(1, 23):
         bomb += f"b{level}: &b{level} {{<<: [*b{level - 1}, *b{level - 1}]}}\n"
     home, checks = _make_env(td, bomb)
-    _store(home, "USER.md", ["User prefers concise responses."])
+    _store(home, "USER.md", ["x" * 5000])
+    _store(home, "MEMORY.md", ["dup entry one", "dup entry one"])
     r = _run(checks)
-    assert r["status"] == "unknown" and r.get("id") == "CONFIG_UNREADABLE", r
+    detail = r["detail"] or []
+    assert r["status"] == "broken" and r.get("id") == "MEMORIES_ISSUES", r
+    assert any("memory limits not verified" in d for d in detail), r
+    assert not any("over limit" in d for d in detail), r
+    assert any("exact duplicate" in d for d in detail), r
 
 
 def case_one_store_missing(td: Path) -> None:

@@ -399,9 +399,11 @@ def _parse_config_text(text):
         _flattened_pairs(root, sizes, budget)
         if budget[0] > _CONFIG_MAX_PAIRS or budget[1] > _CONFIG_MAX_PAIRS:
             return None, f"merge expansion exceeds {_CONFIG_MAX_PAIRS} pairs"
-        loader = yaml.SafeLoader(text)
+        # Construct the composed tree: a second SafeLoader(text) would parse
+        # the document again and hold both node graphs at once.
+        loader = yaml.SafeLoader("")
         try:
-            loaded = loader.get_single_data()
+            loaded = loader.construct_document(root)
         finally:
             loader.dispose()
     except Exception:
@@ -2580,18 +2582,17 @@ def check_memory_hygiene():
             "detail": None,
         }
     config_path, data = _read_config()
-    if data is None and _store().get("config_refusal"):
-        # Configured limits are unknown: do not compare against defaults.
-        return {
-            "id": "CONFIG_UNREADABLE",
-            "status": "unknown",
-            "reason": "cannot read config; memory limits not verified",
-            "detail": config_path,
-        }
+    # Configured limits are unknown when the config was refused: skip the
+    # limit comparison but keep the content checks below.
+    limit_refused = data is None and bool(_store().get("config_refusal"))
 
     memories_dir = os.path.join(home, "memories")
     broken = []
     notes = []
+    if limit_refused:
+        notes.append(
+            f"memory limits not verified: config.yaml at {config_path} was not parsed"
+        )
     missing = []
     stores_present = 0
 
@@ -2617,13 +2618,14 @@ def check_memory_hygiene():
         # would still accept.
         size = len(f"\n{constants.MEMORY_ENTRY_DELIMITER}\n".join(entries))
 
-        if size > limit:
-            broken.append(
-                f"{store}: {size}/{limit} chars — over limit; "
-                "writes will be rejected or evicted (consolidate: remove/merge stale entries)"
-            )
-        elif size > 0.85 * limit:
-            notes.append(f"{store}: {size}/{limit} chars — approaching limit")
+        if not limit_refused:
+            if size > limit:
+                broken.append(
+                    f"{store}: {size}/{limit} chars — over limit; "
+                    "writes will be rejected or evicted (consolidate: remove/merge stale entries)"
+                )
+            elif size > 0.85 * limit:
+                notes.append(f"{store}: {size}/{limit} chars — approaching limit")
 
         # Exact duplicates (the tool's own rejection is exact-match, so these
         # can only appear via replace/manual edits — still worth flagging).
@@ -4498,13 +4500,7 @@ def check_dashboard():
         }
     # Lazy policy: disabled while node is missing/outdated blocks the build
     config_path, cfg = _read_config()
-    if cfg is None and _store().get("config_refusal"):
-        return {
-            "id": "CONFIG_UNREADABLE",
-            "status": "unknown",
-            "reason": "cannot read config; lazy-install policy not verified",
-            "detail": config_path,
-        }
+    config_refused = cfg is None and bool(_store().get("config_refusal"))
     lazy = True
     if isinstance(cfg, dict):
         sec = cfg.get("security", {})
@@ -4573,6 +4569,15 @@ def check_dashboard():
                 "reason": "web UI build receipt cannot be read",
                 "detail": build_json,
             }
+    if config_refused and not env_disabled:
+        # The config-independent build checks above still ran, but the
+        # lazy-install policy cannot be inferred from defaults.
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "cannot read config; lazy-install policy not verified",
+            "detail": config_path,
+        }
     if not lazy:
         return pending_engines or {
             "id": "DASHBOARD_LAZY_INSTALL_DISABLED",
@@ -4940,7 +4945,9 @@ def check_display():
             "reason": f"skin {skin!r} is a link; not followed",
             "detail": user_file,
         }
-    if os.path.isfile(user_file):
+    # lexists, not isfile: an existing FIFO or directory must reach the
+    # regular-file check below instead of falling through to built-in lookup.
+    if os.path.lexists(user_file):
         try:
             # O_NOFOLLOW where the OS has it closes the swap-with-a-link race;
             # O_NONBLOCK keeps a swapped-in FIFO from blocking the open, and the

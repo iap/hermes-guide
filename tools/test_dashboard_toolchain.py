@@ -151,18 +151,8 @@ def test_check_dashboard_broken_when_node_missing_but_lock_present():
     assert "id" in result
 
 
-def test_check_dashboard_config_refusal_returns_unknown():
-    """A merge-ladder config refusal is not read as 'lazy installs allowed'."""
-    td = tempfile.mkdtemp()
-    home = os.path.join(td, "hermes")
-    install = os.path.join(home, "installs", "abc123")
-    checkout = os.path.join(install, "hermes-agent")
-    os.makedirs(os.path.join(checkout, "pm"), exist_ok=True)
-    os.makedirs(os.path.join(home, "tools"), exist_ok=True)
-    _write_node_facts(install)
-    _write_web_dist(checkout, "26.7.0")
-    with open(os.path.join(checkout, "pm", "lock.json"), "w") as f:
-        json.dump({"packages": {"node": {"version": "26.7.0"}}}, f)
+def _refused_config_run(home, extra_env=None):
+    """check_dashboard() with a refused config (refusal seeded in the store)."""
     store = checks._store()
     saved = dict(store)
     try:
@@ -172,12 +162,36 @@ def test_check_dashboard_config_refusal_returns_unknown():
              patch.object(checks, "_read_config", return_value=(os.path.join(home, "config.yaml"), None)), \
              _modern_macos():
             os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
-            result = checks.check_dashboard()
+            if extra_env:
+                os.environ.update(extra_env)
+            try:
+                return checks.check_dashboard()
+            finally:
+                os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
     finally:
         store.clear()
         store.update(saved)
+
+
+def test_check_dashboard_config_refusal_returns_unknown():
+    """A merge-ladder config refusal is not read as 'lazy installs allowed'."""
+    result = _refused_config_run(_paired_install()[0])
     assert result["status"] == "unknown", result
     assert result["id"] == "CONFIG_UNREADABLE", result
+
+
+def test_check_dashboard_config_refusal_keeps_build_findings():
+    """A refused config still reports an independent stale-build finding."""
+    result = _refused_config_run(_paired_install(dist_version="24.0.0")[0])
+    assert result["status"] == "broken", result
+    assert result["id"] == "DASHBOARD_WEBUI_STALE_BUILD", result
+
+
+def test_check_dashboard_config_refusal_keeps_env_policy():
+    """A refused config still honors HERMES_DISABLE_LAZY_INSTALLS."""
+    result = _refused_config_run(_paired_install()[0], {"HERMES_DISABLE_LAZY_INSTALLS": "1"})
+    assert result["status"] == "informational", result
+    assert result["id"] == "DASHBOARD_LAZY_INSTALL_DISABLED", result
 
 
 def test_check_dashboard_unknown_when_no_checkout():

@@ -194,6 +194,18 @@ def main(argv: list[str]) -> int:
                 alarm(0)
                 signal.signal(sigalrm, old_handler)
 
+        # 2e9. An existing non-regular skin path is not treated as missing.
+        (skins / "dir-skin.yaml").mkdir()
+        r = run({"display": {"skin": "dir-skin"}})
+        if os.name == "nt":
+            expect("directory skin", r, "broken", "DISPLAY_SKIN_UNREADABLE")
+        else:
+            expect("directory skin", r, "unknown", "DISPLAY_SKIN_UNVERIFIED")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(skins / "fifo-skin.yaml")
+            r = run({"display": {"skin": "fifo-skin"}})
+            expect("fifo skin", r, "unknown", "DISPLAY_SKIN_UNVERIFIED")
+
         # 2e5. An oversized config.yaml is not parsed for the display scope.
         orig_cfg_max = checks._CONFIG_MAX_BYTES
         checks._CONFIG_MAX_BYTES = 32
