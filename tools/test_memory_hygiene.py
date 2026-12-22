@@ -222,6 +222,16 @@ def case_refused_config_merge_ladder(td: Path) -> None:
     assert not any("over limit" in d for d in detail), r
     assert any("exact duplicate" in d for d in detail), r
 
+    # Without a confirmed content error, unchecked limits are unknown (not a
+    # clean/informational result).
+    home2, checks2 = _make_env(td / "plain", bomb)
+    _store(home2, "USER.md", ["x" * 5000])
+    r = _run(checks2)
+    detail = r["detail"] or []
+    assert r["status"] == "unknown" and r.get("id") == "CONFIG_UNREADABLE", r
+    assert any("memory limits not verified" in d for d in detail), r
+    assert not any("over limit" in d for d in detail), r
+
 
 def case_one_store_missing(td: Path) -> None:
     """One store present, one missing -> informational with the missing note."""

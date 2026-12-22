@@ -2730,6 +2730,15 @@ def check_memory_hygiene():
         }
     if stores_present == 0:
         return {"status": "healthy", "reason": "no memory files yet (nothing to audit)", "detail": memories_dir}
+    if limit_refused:
+        # Content checks above still ran; confirmed issues (broken) win, but
+        # unchecked limits must not read as a clean result.
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "cannot read config; memory limits not verified",
+            "detail": notes,
+        }
     for store in missing:
         notes.append(f"{store}: not created yet (Hermes creates it on first write)")
     if notes:
