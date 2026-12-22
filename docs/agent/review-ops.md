@@ -11,15 +11,21 @@ Before merging, all three facts must be true on the current head:
 - Greptile has a review verdict on the current head with no open findings.
 - CodeRabbit has a **review record** on the current head with a clean verdict
   (a review row, or a comment-only clean review: a `CodeRabbit` check-run on
-  the head with conclusion `success` plus a CodeRabbit issue summary comment
-  naming that head as `sourceCommitId` or `up to <sha>`).
+  the head with conclusion `success` and a non-no-op summary, plus a
+  CodeRabbit issue summary comment naming that head. The summary's full
+  `sourceCommitId` marker binds the head exactly and is primary; the
+  abbreviated `up to <sha>` is a fallback only when that marker is absent, and
+  then the comment must be created at or after the head's CodeRabbit check
+  start).
 
 An unresolved thread from any reviewer bot blocks the merge through
 `required_review_thread_resolution`, whatever that bot's verdict says.
 
 `mergeStateStatus: CLEAN` does not satisfy any fact. A CodeRabbit check with
 `conclusion: skipped` is **not a review**; treat it as "no review on this head"
-and run the trigger gate. A review row in state `DISMISSED` is not a record
+and run the trigger gate. A check with conclusion `success` whose summary is a
+no-op (`review skipped`, `rate limit`, `no reviewable files`) is not a review
+either. A review row in state `DISMISSED` is not a record
 either: a later push superseded it, so it is never a clean verdict. A missing
 fact is never a clean fact: it blocks the merge unless a maintainer
 authorization that names the missing fact is recorded in the PR summary. An
@@ -80,7 +86,7 @@ different surface, and each surface has a decoy.
 |---|---|---|
 | Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
 | Greptile | the `Greptile Review` check-run on the head commit (read from `commits/<head>/check-runs`; its summary names the files reviewed and comments added) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit, a comment's mutable `commit_id` |
-| CodeRabbit | the check-run conclusion on the head and the summary's full `sourceCommitId` (or an `up to` sha, which must postdate the head's CodeRabbit check) | a `skipped` check, a rate-limit notice, a `DISMISSED` row |
+| CodeRabbit | the check-run conclusion (success, non-no-op) on the head and the summary's full `sourceCommitId` (primary; an `up to` sha is a fallback only when the full marker is absent and must be created after the head's CodeRabbit check) | a `skipped` check, a no-op check summary, a rate-limit notice, a `DISMISSED` row |
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
 
@@ -136,7 +142,7 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        gh api "repos/$REPO/pulls/<PR>/reviews?per_page=100" --paginate \
          --jq ".[] | select(.commit_id|startswith(\"$HEAD_SHA\")) | {user: .user.login, state, submitted_at}"
        gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" --paginate \
-         --jq ".check_runs[] | select(.name==\"CodeRabbit\") | {status, conclusion, started_at, completed_at}"
+         --jq ".check_runs[] | select(.name==\"CodeRabbit\") | {status, conclusion, started_at, completed_at, summary: .output.summary}"
        # CodeRabbit summary comments: a comment-only clean review has no
        # review row, and its summary comment names the reviewed head via the
        # full sourceCommitId marker or `up to <short sha>` (extracted from the
@@ -153,10 +159,13 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        # A trigger is pending only; classify it as accepted only when a
        # record for the SAME bot exists on this head: for CodeRabbit, a
        # review row authored by it AND a `CodeRabbit` check-run whose
-       # conclusion is `success` - or, for a comment-only review with no
-       # findings (which posts no review row), the `CodeRabbit` check-run on
-       # the head plus its summary comment whose `sourceCommitId` (or `up to`
-       # sha) names this head; for Qodo, a review row or summary comment
+       # conclusion is `success` and whose `.output.summary` is not a no-op
+       # (`review skipped`, `rate limit`, `no reviewable files`) - or, for a
+       # comment-only review with no findings (which posts no review row),
+       # that check-run plus a summary comment naming this head: the full
+       # `sourceCommitId` marker (primary), or, only when that marker is
+       # absent, `up to <sha>` with the comment created at or after the
+       # check's `started_at`; for Qodo, a review row or summary comment
        # from its login. A `skipped`, `neutral`, `cancelled` or failed
        # check-run is not acceptance, and another bot's review row is not
        # acceptance either:
@@ -202,9 +211,11 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      current verdict (see the head-binding table).
    - A trigger comment is not a review. Wait for that bot's own record on this
      head (CodeRabbit: its review row plus a `CodeRabbit` check-run with
-     conclusion `success`, or - for a comment-only review with no findings,
-     which posts no review row - the `CodeRabbit` check-run on the head whose
-     summary comment is `up to` this head; Qodo: a review row or summary
+     conclusion `success` and a non-no-op summary, or - for a comment-only
+     review with no findings, which posts no review row - that check-run plus
+     a summary comment naming this head: the full `sourceCommitId` marker, or,
+     only when that marker is absent, `up to <sha>` with the comment created
+     at or after the check's `started_at`; Qodo: a review row or summary
      comment from its login).
    - A `skipped` check is not a review, and its meaning depends on the trigger
      history. With automatic reviews off and no trigger on this head, it is the
@@ -222,12 +233,16 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    - A silent bot is "not heard," never "clean," and never a reason to
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
-     malformed command, bot down); (b) check-run `success` but no review row - record mismatch unless the
-     summary comment's `up to` sha is the current head (a comment-only review
-     with no findings posts no review row; `review_state.py` treats that as
-     clean); (c) check-run `skipped`/`neutral` - not queued (auto
-     review off), rate limit, or refusal; (d) nothing at all - wait one polling
-     window (default 15 minutes) first. Only (a)-(c) escalate; (d) waits.
+     malformed command, bot down); (b) check-run `success` with a non-no-op
+     summary but no review row - record mismatch unless a summary comment
+     binds this head: its full `sourceCommitId` marker matches it, or, only
+     when that marker is absent, its `up to <sha>` prefix matches and the
+     comment was created at or after the head's CodeRabbit check `started_at`
+     (a comment-only review with no findings posts no review row;
+     `review_state.py` treats that as clean); (c) check-run `skipped`/`neutral`
+     or a no-op `success` summary - not queued (auto review off), rate limit,
+     or refusal; (d) nothing at all - wait one polling window (default 15
+     minutes) first. Only (a)-(c) escalate; (d) waits.
 
 ## Follow-up review rounds
 
@@ -318,7 +333,7 @@ never re-posted. It is the shared record across sessions and hosts. One row per
 ```
 
 - `bound` is the head the bot's own record names (Qodo's summary line,
-  Greptile's review/check, CodeRabbit's summary `up to`). `bound` different from
+  Greptile's review/check, CodeRabbit's summary `sourceCommitId` or `up to`). `bound` different from
   `head` is a stale row, whatever the verdict says.
 - `attempt` is `1` for the first trigger and `2` for the single retry after a
   refusal. A retry appends a row; it never overwrites the earlier one.
