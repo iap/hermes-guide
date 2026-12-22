@@ -4964,14 +4964,15 @@ def _open_skin_fd_windows(path):
         0x00200000,  # FILE_FLAG_OPEN_REPARSE_POINT
         None,
     )
+    win_error = getattr(ctypes, "WinError")
     if not handle or handle == wintypes.HANDLE(-1).value:
-        raise OSError(kernel32.GetLastError(), f"CreateFileW failed for {path}")
+        raise win_error(kernel32.GetLastError())
     try:
         info = _AttributeTagInfo()
         if not kernel32.GetFileInformationByHandleEx(
             handle, 9, ctypes.byref(info), ctypes.sizeof(info)
         ):
-            raise OSError(kernel32.GetLastError(), f"GetFileInformationByHandleEx failed for {path}")
+            raise win_error(kernel32.GetLastError())
         if info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
             return None, True
         open_osfhandle = getattr(msvcrt, "open_osfhandle")
@@ -5146,7 +5147,20 @@ def check_display():
             # above (O_NOFOLLOW on POSIX, FILE_FLAG_OPEN_REPARSE_POINT on
             # Windows); O_NONBLOCK keeps a swapped-in FIFO from blocking the
             # open, and the descriptor is then required to be a regular file.
-            fd, is_link = _open_skin_fd(user_file)
+            try:
+                fd, is_link = _open_skin_fd(user_file)
+            except OSError as exc:
+                if exc.errno == _errno.ENOENT:
+                    # The entry vanished between lexists() and the open (or a
+                    # swapped-in directory link no longer contains it): not a
+                    # broken skin.
+                    return {
+                        "id": "DISPLAY_SKIN_UNVERIFIED",
+                        "status": "unknown",
+                        "reason": f"skin {skin!r} disappeared before it could be read",
+                        "detail": user_file,
+                    }
+                raise
             if is_link:
                 return {
                     "id": "DISPLAY_SKIN_UNVERIFIED",

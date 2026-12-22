@@ -697,6 +697,34 @@ def main(argv: list[str]) -> int:
             if not is_link:
                 failures.append("open_skin_fd followed a symlink")
 
+        # 3j5. A skin that vanishes between the path check and the open is
+        # unverified, not broken; other open failures stay unreadable.
+        orig_open_skin = checks._open_skin_fd
+
+        def _raise(exc):
+            def _raiser(path):
+                raise exc
+
+            return _raiser
+
+        checks._open_skin_fd = _raise(FileNotFoundError(2, "gone"))
+        try:
+            expect(
+                "vanished skin",
+                run({"display": {"skin": "mine"}}),
+                "unknown",
+                "DISPLAY_SKIN_UNVERIFIED",
+            )
+            checks._open_skin_fd = _raise(PermissionError(13, "denied"))
+            expect(
+                "denied skin",
+                run({"display": {"skin": "mine"}}),
+                "broken",
+                "DISPLAY_SKIN_UNREADABLE",
+            )
+        finally:
+            checks._open_skin_fd = orig_open_skin
+
         # 3j2. A directory link inside skins/ must not carry the read outside.
         outside_dir = Path(td) / "outside-dir"
         outside_dir.mkdir()
