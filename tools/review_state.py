@@ -389,12 +389,16 @@ def _latest_check(checks: list[dict], name: str) -> dict | None:
     return max(runs, key=lambda c: (c.get("id") or 0, c.get("started") or "")) if runs else None
 
 
-def _qodo_head(body: str | None) -> str | None:
-    """Head named by a Qodo review summary, ignoring quoted (`>`) lines."""
-    own = "\n".join(
+def _unquoted(body: str | None) -> str:
+    """Comment text without quoted (`>`) lines."""
+    return "\n".join(
         line for line in (body or "").splitlines() if not line.lstrip().startswith(">")
     )
-    heads = QODO_HEAD_RE.findall(own)
+
+
+def _qodo_head(body: str | None) -> str | None:
+    """Head named by a Qodo review summary, ignoring quoted (`>`) lines."""
+    heads = QODO_HEAD_RE.findall(_unquoted(body))
     return heads[-1] if heads else None
 
 
@@ -489,20 +493,35 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     check = _latest_check(data["checks"], "CodeRabbit")
     comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
     # The summary comment carries the head it reviewed: the full source sha in
-    # its coverage marker, else `up to <short sha>`. A later chat reply must not
-    # hide it, so scan newest first for the newest match.
+    # its coverage marker, else `up to <short sha>` (only when the full marker
+    # is absent). A later chat reply must not hide a valid full marker, so
+    # prefer the newest comment with a full marker, then the newest with an
+    # `up to` marker. Quoted lines are not evidence.
     up_to = None
     up_to_created = None
-    for c in sorted(comments, key=lambda c: c["updated"], reverse=True):
-        body = c["body"] or ""
-        sources = CR_SOURCE_RE.findall(body)
-        ups = CR_UP_TO_RE.findall(body)
-        if sources or ups:
-            up_to = sources[-1] if sources else ups[-1]
-            # The immutable creation time: an in-place edit must not refresh a
-            # stale summary past the head's check start.
-            up_to_created = c["created"]
-            break
+    full_marked: list[tuple[dict, str]] = []
+    short_marked: list[tuple[dict, str]] = []
+    for c in comments:
+        text = _unquoted(c["body"])
+        sources = CR_SOURCE_RE.findall(text)
+        if sources:
+            full_marked.append((c, sources[-1]))
+            continue
+        ups = CR_UP_TO_RE.findall(text)
+        if ups:
+            short_marked.append((c, ups[-1]))
+    chosen = (
+        max(full_marked, key=lambda cm: cm[0]["updated"])
+        if full_marked
+        else (
+            max(short_marked, key=lambda cm: cm[0]["updated"]) if short_marked else None
+        )
+    )
+    if chosen:
+        up_to = chosen[1]
+        # The immutable creation time: an in-place edit must not refresh a
+        # stale summary past the head's check start.
+        up_to_created = chosen[0]["created"]
     # A later chat reply must not erase a rate-limit refusal: read the newest
     # rate-limit notice on its own, and measure its reset from the immutable
     # created time (an edit must not move the retry time).
@@ -520,11 +539,12 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
             minutes=amount, seconds=120
         ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
         break
-    check_ok = bool(
+    check_noop = bool(
         check
         and check["conclusion"] == "success"
-        and not NOOP_RE.search(check.get("summary") or "")
+        and NOOP_RE.search(check.get("summary") or "")
     )
+    check_ok = bool(check and check["conclusion"] == "success" and not check_noop)
     pending = bool(check and check["status"] in {"queued", "in_progress"})
     submitted = [r for r in on_head if r.get("submitted")]
     approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
@@ -567,6 +587,8 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         state = "pending"
     elif check and check["conclusion"] == "skipped":
         state = "check-skipped"
+    elif check_noop and not on_head:
+        state = "check-noop"
     else:
         state = "record-mismatch" if on_head else "not-heard"
     bound = _short(on_head[-1]["commit"]) if on_head else up_to
@@ -607,6 +629,11 @@ def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) ->
         return f"WAIT_UNTIL {cr['reset']}"
     if cr["state"] in {"pending", "findings", "record-mismatch"}:
         return "WAIT_CODERABBIT"
+    if cr["state"] == "check-noop":
+        # A completed no-op check (review skipped, no reviewable files, rate
+        # limit) is not a review. On an unqueued head it is the normal first
+        # state; after a trigger it must surface for escalation.
+        return "ESCALATE_CODERABBIT" if cr_trigger else "TRIGGER_CODERABBIT_ONCE"
     if cr_trigger:
         # One trigger per head; a request refused with a rate-limit reply is
         # not a review, so exactly one retry is allowed after reset_at.
@@ -686,6 +713,7 @@ _LEDGER_VERDICTS = {
     "record-mismatch": "waiting",
     "rate-limited": "rate-limited",
     "check-skipped": "check-skipped",
+    "check-noop": "check-noop",
 }
 
 
@@ -1015,6 +1043,58 @@ def _selftest() -> int:
         "clean",
     )
     case(
+        "later stale up-to reply does not hide the full source marker",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T03:00:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} --> up to `012345`',
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T04:00:00Z",
+                        "updated": "2026-12-19T04:00:00Z",
+                        "body": "Earlier review noted up to `fedcba98`.",
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "completed no-op check is a distinct non-review state",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
         "old summary sharing a short sha does not clear a new head",
         coderabbit_state(
             {
@@ -1160,6 +1240,16 @@ def _selftest() -> int:
         "coderabbit trigger on head blocks",
         next_action(states("clean", "clean", "not-heard"), True),
         "WAIT_CODERABBIT",
+    )
+    case(
+        "triggered no-op check escalates instead of waiting",
+        next_action(states("clean", "clean", "check-noop"), True),
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "unqueued no-op check still takes the first trigger",
+        next_action(states("clean", "clean", "check-noop"), False),
+        "TRIGGER_CODERABBIT_ONCE",
     )
     ledger = ledger_rows(
         {
@@ -1604,7 +1694,13 @@ def _selftest() -> int:
         "WAIT_CODERABBIT",
     )
 
-    def gate_data(analyze, comments=None, code_check="skipped", head_commit="2026-12-18T23:00:00Z"):
+    def gate_data(
+        analyze,
+        comments=None,
+        code_check="skipped",
+        head_commit="2026-12-18T23:00:00Z",
+        code_summary="",
+    ):
         qodo_clean = [
             {
                 "user": QODO_LOGIN,
@@ -1630,7 +1726,7 @@ def _selftest() -> int:
                     "status": "completed",
                     "conclusion": code_check,
                     "started": "2026-12-19T01:00:00Z",
-                    "summary": "",
+                    "summary": code_summary,
                 },
                 {
                     "name": "Analyze (actions)",
@@ -1691,6 +1787,26 @@ def _selftest() -> int:
             datetime(2026, 12, 19, 2, 10, tzinfo=timezone.utc),
         )["action"],
         "WAIT_UNTIL 2026-12-19T02:32:10Z",
+    )
+    case(
+        "triggered no-op success check escalates",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
     )
     case(
         "chat reply after refusal keeps the retry",

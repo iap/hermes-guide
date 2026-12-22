@@ -184,6 +184,7 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo and Greptile are clean on this head and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
    | `@coderabbitai full review` | not part of the normal flow; a coverage gap escalates to the owner (a second request on one head is still spam) | do not trigger | do not trigger |
    | CodeRabbit check `skipped` | **No review.** An unqueued check with no trigger on this head is the normal first state (automatic reviews are off): request the one review. If a trigger was refused with a reset time, retry once at `reset_at` only if the head is unchanged. Otherwise record it and wait for a new head or escalate. `skipped` is never a clean verdict | do not trigger while a request is pending | do not trigger |
+   | CodeRabbit check `success` with a no-op summary (`check-noop`) | **No review.** An unqueued head is the normal first state: request the one review (`TRIGGER_CODERABBIT_ONCE`). After a trigger on this head, `next_action` returns `ESCALATE_CODERABBIT` instead of waiting; a no-op summary is never a clean verdict | do not trigger while a request is pending | do not trigger; escalate with the check summary |
 
 4. Spam rules (the reason PR #429 collected five `/agentic_review` posts on one
    head):
@@ -240,9 +241,12 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      comment was created at or after the head's CodeRabbit check `started_at`
      (a comment-only review with no findings posts no review row;
      `review_state.py` treats that as clean); (c) check-run `skipped`/`neutral`
-     or a no-op `success` summary - not queued (auto review off), rate limit,
-     or refusal; (d) nothing at all - wait one polling window (default 15
-     minutes) first. Only (a)-(c) escalate; (d) waits.
+     or a no-op `success` summary (`check-noop`) - not queued (auto review
+     off), rate limit, or refusal; (d) nothing at all - wait one polling
+     window (default 15 minutes) first. Only (a)-(c) escalate; (d) waits.
+     With a trigger on the head, a `check-noop` state makes `next_action`
+     return `ESCALATE_CODERABBIT`; with no trigger it returns
+     `TRIGGER_CODERABBIT_ONCE`.
 
 ## Follow-up review rounds
 
@@ -342,10 +346,12 @@ never re-posted. It is the shared record across sessions and hosts. One row per
 - `findings` is `x fixed / y declined / z open`; `disposition` links the round
   summary.
 - `verdict` is `clean`, `findings`, `carried`, `waiting`, `rate-limited`,
-  `check-skipped`, `no-response` or `superseded`. `superseded` covers a
+  `check-skipped`, `check-noop`, `no-response` or `superseded`. `superseded` covers a
   `DISMISSED` review row: a push dismissed it, so it is never a clean verdict.
 - A `skipped` check is "not queued" and is recorded as `check-skipped`, never
   as a verdict.
+- A `success` check with a no-op summary (`review skipped`, `rate limit`,
+  `no reviewable files`) is recorded as `check-noop`, never as a verdict.
 - The pre-merge cross-check requires a `clean` row for the current head from
   each of Qodo, Greptile and CodeRabbit, or an `authorized-gap` row whose
   missing fact matches the maintainer authorization recorded in the PR summary.
