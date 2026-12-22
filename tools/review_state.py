@@ -195,7 +195,11 @@ def _ref_pattern_regex(pattern: str) -> re.Pattern[str]:
                 out.append(re.escape(ch))
                 i += 1
             else:
-                out.append(f"(?:(?!/)[{pattern[i + 1:end]}])")
+                inner = pattern[i + 1:end]
+                # Ruby's fnmatch negates a class with a leading `!` (and `^`).
+                if inner.startswith("!"):
+                    inner = "^" + inner[1:]
+                out.append(f"(?:(?!/)[{inner}])")
                 i = end + 1
         else:
             out.append(re.escape(ch))
@@ -1083,6 +1087,34 @@ def _selftest() -> int:
             "refs/heads/foo/bar/master",
             "main",
             True,
+        ),
+        (
+            "negated class matches master",
+            {"conditions": {"ref_name": {"include": ["refs/heads/[!a]aster"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "negated class excluding m does not match master",
+            {"conditions": {"ref_name": {"include": ["refs/heads/[!m]aster"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "negated class exclusion drops master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/[!a]aster"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
         ),
         (
             "double star exclusion drops master",
