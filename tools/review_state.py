@@ -632,7 +632,10 @@ def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) ->
     if cr["state"] == "check-noop":
         # A completed no-op check (review skipped, no reviewable files, rate
         # limit) is not a review. On an unqueued head it is the normal first
-        # state; after a trigger it must surface for escalation.
+        # state; after a refused trigger the single reset-timed retry still
+        # applies; otherwise a triggered no-op must surface for escalation.
+        if cr_retry:
+            return "TRIGGER_CODERABBIT_ONCE"
         return "ESCALATE_CODERABBIT" if cr_trigger else "TRIGGER_CODERABBIT_ONCE"
     if cr_trigger:
         # One trigger per head; a request refused with a rate-limit reply is
@@ -1251,6 +1254,11 @@ def _selftest() -> int:
         next_action(states("clean", "clean", "check-noop"), False),
         "TRIGGER_CODERABBIT_ONCE",
     )
+    case(
+        "allowed retry wins over a no-op check",
+        next_action(states("clean", "clean", "check-noop"), True, True),
+        "TRIGGER_CODERABBIT_ONCE",
+    )
     ledger = ledger_rows(
         {
             "head": head,
@@ -1807,6 +1815,19 @@ def _selftest() -> int:
             eval_now,
         )["action"],
         "ESCALATE_CODERABBIT",
+    )
+    case(
+        "refused request retried after reset despite a no-op check",
+        evaluate(
+            gate_data(
+                "success",
+                comments=refused,
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+            ),
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
     )
     case(
         "chat reply after refusal keeps the retry",
