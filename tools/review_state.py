@@ -168,26 +168,31 @@ def _ref_pattern_regex(pattern: str) -> re.Pattern[str]:
     """Regex for a GitHub ref_name pattern.
 
     GitHub uses Ruby File.fnmatch with File::FNM_PATHNAME: `*` and `?` never
-    match `/`, `**/` matches zero or more directories, and `[...]` matches one
-    character class member (never `/`).
+    match `/`, a `**/` path segment matches zero or more directories, and
+    `[...]` matches one character class member (never `/`). A `**` that is not
+    a whole path segment behaves like `*` and does not cross `/`.
     """
     out: list[str] = []
     i = 0
+    component_start = True
     while i < len(pattern):
         ch = pattern[i]
-        if ch == "*":
-            if pattern.startswith("**", i):
-                i += 2
-                if pattern.startswith("/", i):
-                    out.append("(?:.*/)?")
-                    i += 1
-                else:
-                    out.append(".*")
+        if ch == "/":
+            out.append("/")
+            component_start = True
+            i += 1
+        elif ch == "*":
+            if component_start and pattern.startswith("**/", i):
+                out.append("(?:.*/)?")
+                i += 3
             else:
+                while i < len(pattern) and pattern[i] == "*":
+                    i += 1
                 out.append("[^/]*")
-                i += 1
+                component_start = False
         elif ch == "?":
             out.append("[^/]")
+            component_start = False
             i += 1
         elif ch == "[":
             end = pattern.find("]", i + 1)
@@ -201,8 +206,10 @@ def _ref_pattern_regex(pattern: str) -> re.Pattern[str]:
                     inner = "^" + inner[1:]
                 out.append(f"(?:(?!/)[{inner}])")
                 i = end + 1
+            component_start = False
         else:
             out.append(re.escape(ch))
+            component_start = False
             i += 1
     return re.compile("^" + "".join(out) + "$")
 
@@ -1085,6 +1092,55 @@ def _selftest() -> int:
             "double star crosses several directories",
             {"conditions": {"ref_name": {"include": ["refs/heads/**/master"], "exclude": []}}},
             "refs/heads/foo/bar/master",
+            "main",
+            True,
+        ),
+        (
+            "bare double star does not cross a slash",
+            {"conditions": {"ref_name": {"include": ["refs/**"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "bare double star exclusion does not drop master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/**"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            True,
+        ),
+        (
+            "embedded double star exclusion does not drop master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/ma**/ster"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            True,
+        ),
+        (
+            "embedded double star cannot cross a slash",
+            {"conditions": {"ref_name": {"include": ["refs/heads/ma**/ster"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "leading double star covers nested master",
+            {"conditions": {"ref_name": {"include": ["refs/**/master"], "exclude": []}}},
+            "refs/heads/master",
             "main",
             True,
         ),

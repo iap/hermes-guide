@@ -356,9 +356,11 @@ Automatic Approvals off and reports a configuration error. Unresolved threads
 still gate the merge through `required_review_thread_resolution` - read the
 review's threads and summary, not the PR's review decision. A standing
 `CHANGES_REQUESTED` review from CodeRabbit on the current head stays blocking
-(as on GitHub) until the review is dismissed or the head changes: a later
-`COMMENTED` review does not clear it, and with Automatic Approvals off
-CodeRabbit will not approve to clear it.
+until the review is dismissed or the head changes: a later `COMMENTED` review
+does not clear it, and with Automatic Approvals off CodeRabbit will not approve
+to clear it. Pushing a new head only drops the old review from this tool's
+current-head set; it does not by itself clear GitHub's review state, so check
+`mergeStateStatus: CLEAN` separately before merging.
 
 A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
