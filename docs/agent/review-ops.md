@@ -354,7 +354,11 @@ alias for the same setting: CodeRabbit reads it as
 `reviews.auto_approvals.enabled`, and setting both to different values turns
 Automatic Approvals off and reports a configuration error. Unresolved threads
 still gate the merge through `required_review_thread_resolution` - read the
-review's threads and summary, not the PR's review decision.
+review's threads and summary, not the PR's review decision. A standing
+`CHANGES_REQUESTED` review from CodeRabbit on the current head stays blocking
+(as on GitHub) until the review is dismissed or the head changes: a later
+`COMMENTED` review does not clear it, and with Automatic Approvals off
+CodeRabbit will not approve to clear it.
 
 A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
@@ -472,6 +476,13 @@ gh api "repos/$REPO/rulesets" --jq '.[] | {name,target,enforcement,bypass_actors
 gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
 ```
 
+`python tools/review_state.py --verify-ruleset` compares every active branch ruleset
+whose ref conditions cover `master` (literal refs, fnmatch patterns, `~ALL`,
+`~DEFAULT_BRANCH`, and exclusions) against the documented facts: name, active
+enforcement, required contexts and their integration ids, required rules,
+`CodeQL` as a `code_scanning` tool, approval and thread-resolution settings,
+the literal `refs/heads/master` include, and the single bypass actor.
+
 - **The required `gate` context is a commit _status_, not a check run.** The
   ruleset's `required_status_checks` entry named `gate` is satisfied only by a
   commit status carrying that context; a GitHub Actions check run of the same
@@ -513,7 +524,8 @@ gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
   thread nobody answered; reply with evidence and wait for the bot's
   accept/decline. Never manually resolve it.
 - **The maintainer holds a scoped bypass.** A single repository-role bypass
-  actor with `bypass_mode: pull_request` lets the maintainer merge a PR past an
+  actor (repository admin, `RepositoryRole` actor_id 5) with
+  `bypass_mode: pull_request` lets the maintainer merge a PR past an
   unresolved thread. It is pull-request-scoped on purpose: it does not open a path around
   `required_signatures` or `non_fast_forward` for a direct push to `master`. It
   is a stuck-thread escape hatch, not a way past triage — resolve or decline the

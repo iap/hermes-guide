@@ -23,7 +23,6 @@ It only runs read-only `gh` commands. It never posts, triggers, or merges.
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import re
 import subprocess
@@ -165,16 +164,58 @@ RULESET_EXPECTED_SCANNERS = {"CodeQL"}
 RULESET_EXPECTED_BYPASS = ("RepositoryRole", 5, "pull_request")
 
 
+def _ref_pattern_regex(pattern: str) -> re.Pattern[str]:
+    """Regex for a GitHub ref_name pattern.
+
+    GitHub uses Ruby File.fnmatch with File::FNM_PATHNAME: `*` and `?` never
+    match `/`, `**/` matches zero or more directories, and `[...]` matches one
+    character class member (never `/`).
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "*":
+            if pattern.startswith("**", i):
+                i += 2
+                if pattern.startswith("/", i):
+                    out.append("(?:.*/)?")
+                    i += 1
+                else:
+                    out.append(".*")
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        elif ch == "[":
+            end = pattern.find("]", i + 1)
+            if end == -1:
+                out.append(re.escape(ch))
+                i += 1
+            else:
+                out.append(f"(?:(?!/)[{pattern[i + 1:end]}])")
+                i = end + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
 def _ref_matches(pattern: str, ref: str, default_branch: str | None) -> bool:
     """Whether a ruleset ref_name condition entry matches `ref`.
 
-    GitHub accepts literal refs, glob patterns, `~ALL` and `~DEFAULT_BRANCH`.
+    GitHub accepts literal refs, fnmatch patterns, `~ALL` and `~DEFAULT_BRANCH`.
     """
     if pattern == "~ALL":
         return True
     if pattern == "~DEFAULT_BRANCH":
         return default_branch is not None and ref == f"refs/heads/{default_branch}"
-    return fnmatch.fnmatchcase(ref, pattern)
+    try:
+        return bool(_ref_pattern_regex(pattern).match(ref))
+    except re.error:
+        return pattern == ref
 
 
 def ruleset_covers(detail: dict, ref: str, default_branch: str | None) -> bool:
@@ -195,27 +236,10 @@ def _uses_default_branch(details: list[dict]) -> bool:
     return False
 
 
-def fetch_ruleset(repo: str) -> dict:
-    """Normalized live branch ruleset, read-only."""
-    listed = json.loads(_gh(["api", f"repos/{repo}/rulesets"]))
-    branch = [
-        r for r in listed if r.get("target") == "branch" and r.get("enforcement") == "active"
-    ]
-    if not branch:
-        raise GateError("no active branch ruleset")
-    # The first active entry is not necessarily master's: read every one and
-    # keep only the rulesets whose ref conditions actually cover master,
-    # honoring include patterns, symbolic refs and exclusions.
-    details = [json.loads(_gh(["api", f"repos/{repo}/rulesets/{r['id']}"])) for r in branch]
-    default_branch = None
-    if _uses_default_branch(details):
-        default_branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
-    covering = [d for d in details if ruleset_covers(d, MASTER_REF, default_branch)]
-    if not covering:
-        raise GateError(f"no active branch ruleset covers {MASTER_REF}")
-    detail = covering[0]
+def normalize_ruleset(detail: dict) -> dict:
+    """Normalize one ruleset API object into the facts review-ops.md documents."""
     rules = detail.get("rules") or []
-    pull = next((r for r in rules if r.get("type") == "pull_request"), {})
+    pull: dict = next((r for r in rules if r.get("type") == "pull_request"), {})
     params = pull.get("parameters") or {}
     contexts: dict[str, int | None] = {}
     scanners: set[str] = set()
@@ -248,6 +272,33 @@ def fetch_ruleset(repo: str) -> dict:
     }
 
 
+def _covering_rulesets(details: list[dict], default_branch: str | None) -> list[dict]:
+    """Active branch rulesets whose ref conditions cover master, Default first."""
+    covering = [d for d in details if ruleset_covers(d, MASTER_REF, default_branch)]
+    return sorted(covering, key=lambda d: (d.get("name") != "Default", d.get("name") or ""))
+
+
+def fetch_rulesets(repo: str) -> list[dict]:
+    """Normalized live branch rulesets covering master, read-only."""
+    listed = _json_lines(f"repos/{repo}/rulesets", ".[]")
+    branch = [
+        r for r in listed if r.get("target") == "branch" and r.get("enforcement") == "active"
+    ]
+    if not branch:
+        raise GateError("no active branch ruleset")
+    # The first active entry is not necessarily master's: read every one and
+    # keep only the rulesets whose ref conditions actually cover master,
+    # honoring include patterns, symbolic refs and exclusions.
+    details = [json.loads(_gh(["api", f"repos/{repo}/rulesets/{r['id']}"])) for r in branch]
+    default_branch = None
+    if _uses_default_branch(details):
+        default_branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
+    covering = _covering_rulesets(details, default_branch)
+    if not covering:
+        raise GateError(f"no active branch ruleset covers {MASTER_REF}")
+    return [normalize_ruleset(d) for d in covering]
+
+
 def ruleset_problems(live: dict) -> list[str]:
     """Differences between the live ruleset and the documented facts."""
     problems: list[str] = []
@@ -277,7 +328,7 @@ def ruleset_problems(live: dict) -> list[str]:
             f"ruleset refs {sorted(live.get('refs') or set())}, expected {MASTER_REF}"
         )
     scanners = live.get("scanners") or set()
-    if not RULESET_EXPECTED_SCANNERS <= scanners:
+    if not RULESET_EXPECTED_SCANNERS.issubset(scanners):
         problems.append(
             f"code scanning tools {sorted(scanners)}, expected "
             f"{sorted(RULESET_EXPECTED_SCANNERS)} required"
@@ -312,7 +363,7 @@ def _short(sha: str | None) -> str:
 
 
 def _head_bound(bound: str | None, head: str) -> bool:
-    return bool(bound) and head.startswith(bound)
+    return bool(bound) and head.startswith(bound or "")
 
 
 def _latest_check(checks: list[dict], name: str) -> dict | None:
@@ -1013,6 +1064,41 @@ def _selftest() -> int:
             False,
         ),
         (
+            "single star does not cross a slash",
+            {"conditions": {"ref_name": {"include": ["refs/heads/*"], "exclude": []}}},
+            "refs/heads/foo/master",
+            "main",
+            False,
+        ),
+        (
+            "double star crosses zero directories",
+            {"conditions": {"ref_name": {"include": ["refs/heads/**/master"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "double star crosses several directories",
+            {"conditions": {"ref_name": {"include": ["refs/heads/**/master"], "exclude": []}}},
+            "refs/heads/foo/bar/master",
+            "main",
+            True,
+        ),
+        (
+            "double star exclusion drops master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/**/master"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
+        ),
+        (
             "~DEFAULT_BRANCH exclude drops master",
             {
                 "conditions": {
@@ -1049,6 +1135,26 @@ def _selftest() -> int:
         ),
     ]:
         case(name, ruleset_covers(detail, ref, default), want)
+    case(
+        "covering rulesets prefer Default and keep order stable",
+        [
+            d["name"]
+            for d in _covering_rulesets(
+                [
+                    {
+                        "name": "Other",
+                        "conditions": {"ref_name": {"include": ["refs/heads/master"]}},
+                    },
+                    {
+                        "name": "Default",
+                        "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}},
+                    },
+                ],
+                "master",
+            )
+        ],
+        ["Default", "Other"],
+    )
     case(
         "~DEFAULT_BRANCH detection reads include and exclude",
         (
@@ -1381,7 +1487,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         repo = _repo(args.repo)
         if args.verify_ruleset:
-            problems = ruleset_problems(fetch_ruleset(repo))
+            rulesets = fetch_rulesets(repo)
+            problems = [
+                (f"{live.get('name')}: " if len(rulesets) > 1 else "") + problem
+                for live in rulesets
+                for problem in ruleset_problems(live)
+            ]
             for problem in problems:
                 print(f"FAIL: {problem}")
             if not problems:
