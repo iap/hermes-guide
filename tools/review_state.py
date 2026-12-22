@@ -35,6 +35,10 @@ CODERABBIT_LOGIN = "coderabbitai"
 
 QODO_HEAD_RE = re.compile(r"review updated until commit\s*(?:<a[^>]*>)?([0-9a-f]{7,40})", re.I)
 CR_UP_TO_RE = re.compile(r"up to `?([0-9a-f]{4,40})`?", re.I)
+# CodeRabbit's summary carries the full reviewed commit in
+# `final_review_risk_coverage`, e.g.
+# <!-- final_review_risk_coverage:{"sourceCommitId":"<sha>",...} -->
+CR_SOURCE_RE = re.compile(r'"sourceCommitId"\s*:\s*"([0-9a-f]{40})"', re.I)
 RATE_RE = re.compile(
     r"(?:next included review (?:will be )?available in|next included review in)"
     r"\s+(\d+)\s+(minutes?|hours?)",
@@ -464,13 +468,18 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     ]
     check = _latest_check(data["checks"], "CodeRabbit")
     comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
-    # The summary comment carries the head it reviewed as `up to <sha>`; a later
-    # chat reply must not hide it, so scan newest first for the newest match.
+    # The summary comment carries the head it reviewed: the full source sha in
+    # its coverage marker, else `up to <short sha>`. A later chat reply must not
+    # hide it, so scan newest first for the newest match.
     up_to = None
+    up_to_updated = None
     for c in sorted(comments, key=lambda c: c["updated"], reverse=True):
-        ups = CR_UP_TO_RE.findall(c["body"] or "")
-        if ups:
-            up_to = ups[-1]
+        body = c["body"] or ""
+        sources = CR_SOURCE_RE.findall(body)
+        ups = CR_UP_TO_RE.findall(body)
+        if sources or ups:
+            up_to = sources[-1] if sources else ups[-1]
+            up_to_updated = c["updated"]
             break
     # A later chat reply must not erase a rate-limit refusal: read the newest
     # rate-limit notice on its own, and measure its reset from the immutable
@@ -501,13 +510,32 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     # A later COMMENTED never clears a standing CHANGES_REQUESTED; only a
     # later APPROVED does.
     blocking = bool(changes) and (not approved or max(approved) <= max(changes))
+    # A comment-only review with no findings posts no review row: the check-run
+    # on the head plus the summary that names it are the record. A full source
+    # sha binds exactly; an abbreviated `up to` sha also has to postdate the
+    # head's CodeRabbit check (or head commit), so an old summary that happens
+    # to share a short prefix cannot clear a new head.
+    summary_updated = _ts(up_to_updated)
+    evidence_time = (
+        _ts(check.get("started")) if check else None
+    ) or _ts(data.get("head_commit"))
+    summary_bound = (
+        bool(up_to)
+        and _head_bound(up_to, data["head"])
+        and (
+            len(up_to or "") >= 40
+            or (
+                summary_updated is not None
+                and evidence_time is not None
+                and summary_updated >= evidence_time
+            )
+        )
+    )
     if open_threads or blocking:
         state = "findings"
     elif on_head and check_ok:
         state = "clean"
-    elif check_ok and _head_bound(up_to, data["head"]):
-        # A comment-only review with no findings posts no review row: the
-        # head-bound check-run plus the summary's `up to` sha are the record.
+    elif check_ok and summary_bound:
         state = "clean"
     elif check_ok:
         state = "record-mismatch"
@@ -522,6 +550,8 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     bound = _short(on_head[-1]["commit"]) if on_head else up_to
     if bound and _head_bound(bound, data["head"]):
         bound = _short(data["head"])
+    elif bound:
+        bound = _short(bound)
     return {
         "bot": "coderabbit",
         "state": state,
@@ -902,8 +932,8 @@ def _selftest() -> int:
                 "comments": [
                     {
                         "user": CODERABBIT_LOGIN,
-                        "created": "2026-12-19T01:00:00Z",
-                        "updated": "2026-12-19T01:00:00Z",
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
                         "body": "Security architecture risk: Low · up to 012345 · Partial coverage",
                     }
                 ],
@@ -944,14 +974,14 @@ def _selftest() -> int:
                 "comments": [
                     {
                         "user": CODERABBIT_LOGIN,
-                        "created": "2026-12-19T01:00:00Z",
-                        "updated": "2026-12-19T01:00:00Z",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
                         "body": "up to `012345`",
                     },
                     {
                         "user": CODERABBIT_LOGIN,
-                        "created": "2026-12-19T02:00:00Z",
-                        "updated": "2026-12-19T02:00:00Z",
+                        "created": "2026-12-19T02:20:00Z",
+                        "updated": "2026-12-19T02:20:00Z",
                         "body": "Here is how the trigger gate works: ...",
                     },
                 ],
@@ -961,6 +991,75 @@ def _selftest() -> int:
             now,
         )["state"],
         "clean",
+    )
+    case(
+        "old summary sharing a short sha does not clear a new head",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:30:00Z",
+                        "updated": "2026-12-19T01:30:00Z",
+                        "body": "up to `012345`",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "full sourceCommitId marker binds the summary to the head",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T00:30:00Z",
+                        "updated": "2026-12-19T00:30:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} --> up to `012345`',
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "full sourceCommitId marker on another head stays record-mismatch",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"coveredCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"kind":"reviewed"} --> up to `fedcba`',
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
     )
 
     case(

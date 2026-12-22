@@ -77,7 +77,7 @@ different surface, and each surface has a decoy.
 |---|---|---|
 | Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
 | Greptile | the `Greptile Review` check-run on the head commit (read from `commits/<head>/check-runs`; its summary names the files reviewed and comments added) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit, a comment's mutable `commit_id` |
-| CodeRabbit | the check-run conclusion on the head and the summary's `up to` sha | a `skipped` check, a rate-limit notice, a `DISMISSED` row |
+| CodeRabbit | the check-run conclusion on the head and the summary's full `sourceCommitId` (or an `up to` sha, which must postdate the head's CodeRabbit check) | a `skipped` check, a rate-limit notice, a `DISMISSED` row |
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
 
