@@ -23,6 +23,7 @@ It only runs read-only `gh` commands. It never posts, triggers, or merges.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 import subprocess
@@ -154,7 +155,36 @@ RULESET_REQUIRED_RULES = {
     "code_scanning",
     "required_status_checks",
 }
-RULESET_EXPECTED_CONTEXTS = {"gate", "Analyze (actions)"}
+MASTER_REF = "refs/heads/master"
+# Required contexts and the reporter GitHub binds each one to: a commit status
+# carries no integration id, while Analyze (actions) is the GitHub Actions
+# check run (integration 15368).
+RULESET_EXPECTED_CONTEXTS: dict[str, int | None] = {"gate": None, "Analyze (actions)": 15368}
+RULESET_EXPECTED_SCANNERS = {"CodeQL"}
+# RepositoryRole ids: maintain=2, write=4, admin=5.
+RULESET_EXPECTED_BYPASS = ("RepositoryRole", 5, "pull_request")
+
+
+def _ref_matches(pattern: str, ref: str, default_branch: str | None) -> bool:
+    """Whether a ruleset ref_name condition entry matches `ref`.
+
+    GitHub accepts literal refs, glob patterns, `~ALL` and `~DEFAULT_BRANCH`.
+    """
+    if pattern == "~ALL":
+        return True
+    if pattern == "~DEFAULT_BRANCH":
+        return default_branch is not None and ref == f"refs/heads/{default_branch}"
+    return fnmatch.fnmatchcase(ref, pattern)
+
+
+def ruleset_covers(detail: dict, ref: str, default_branch: str | None) -> bool:
+    """Whether a ruleset's ref_name include/exclude conditions cover `ref`."""
+    cond = (detail.get("conditions") or {}).get("ref_name") or {}
+    includes = cond.get("include") or []
+    excludes = cond.get("exclude") or []
+    return any(_ref_matches(p, ref, default_branch) for p in includes) and not any(
+        _ref_matches(p, ref, default_branch) for p in excludes
+    )
 
 
 def fetch_ruleset(repo: str) -> dict:
@@ -166,31 +196,41 @@ def fetch_ruleset(repo: str) -> dict:
     if not branch:
         raise GateError("no active branch ruleset")
     # The first active entry is not necessarily master's: read every one and
-    # keep only the ruleset whose ref conditions actually cover master.
+    # keep only the rulesets whose ref conditions actually cover master,
+    # honoring include patterns, symbolic refs and exclusions.
     details = [json.loads(_gh(["api", f"repos/{repo}/rulesets/{r['id']}"])) for r in branch]
-    covering = [
-        d
-        for d in details
-        if "refs/heads/master"
+    default_branch = None
+    if any(
+        "~DEFAULT_BRANCH"
         in (((d.get("conditions") or {}).get("ref_name") or {}).get("include") or [])
-    ]
+        for d in details
+    ):
+        default_branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
+    covering = [d for d in details if ruleset_covers(d, MASTER_REF, default_branch)]
     if not covering:
-        raise GateError("no active branch ruleset covers refs/heads/master")
+        raise GateError(f"no active branch ruleset covers {MASTER_REF}")
     detail = covering[0]
     rules = detail.get("rules") or []
     pull = next((r for r in rules if r.get("type") == "pull_request"), {})
     params = pull.get("parameters") or {}
-    contexts: set[str] = set()
+    contexts: dict[str, int | None] = {}
+    scanners: set[str] = set()
     for rule in rules:
         if rule.get("type") == "required_status_checks":
             contexts = {
-                c.get("context", "")
+                c.get("context", ""): c.get("integration_id")
                 for c in (rule.get("parameters") or {}).get("required_status_checks", [])
+            }
+        elif rule.get("type") == "code_scanning":
+            scanners |= {
+                t.get("tool")
+                for t in (rule.get("parameters") or {}).get("code_scanning_tools") or []
             }
     return {
         "name": detail.get("name"),
         "enforcement": detail.get("enforcement"),
         "contexts": contexts,
+        "scanners": scanners,
         "rules": {r.get("type") for r in rules},
         "required_approving_review_count": params.get("required_approving_review_count"),
         "required_review_thread_resolution": params.get("required_review_thread_resolution"),
@@ -198,7 +238,7 @@ def fetch_ruleset(repo: str) -> dict:
             ((detail.get("conditions") or {}).get("ref_name") or {}).get("include") or []
         ),
         "bypass": {
-            (a.get("actor_type"), a.get("bypass_mode"))
+            (a.get("actor_type"), a.get("actor_id"), a.get("bypass_mode"))
             for a in detail.get("bypass_actors") or []
         },
     }
@@ -211,10 +251,12 @@ def ruleset_problems(live: dict) -> list[str]:
         problems.append(f"ruleset name {live.get('name')!r}, expected 'Default'")
     if live.get("enforcement") != "active":
         problems.append(f"enforcement {live.get('enforcement')!r}, expected 'active'")
-    contexts = live.get("contexts") or set()
+    contexts = live.get("contexts") or {}
     if contexts != RULESET_EXPECTED_CONTEXTS:
         problems.append(
-            f"required contexts {sorted(contexts)}, expected {sorted(RULESET_EXPECTED_CONTEXTS)}"
+            "required contexts "
+            f"{sorted(f'{k}:{v}' for k, v in contexts.items())}, expected "
+            f"{sorted(f'{k}:{v}' for k, v in RULESET_EXPECTED_CONTEXTS.items())}"
         )
     missing = RULESET_REQUIRED_RULES - (live.get("rules") or set())
     if missing:
@@ -226,19 +268,27 @@ def ruleset_problems(live: dict) -> list[str]:
         )
     if live.get("required_review_thread_resolution") is not True:
         problems.append("required_review_thread_resolution is not enforced")
-    if "refs/heads/master" not in (live.get("refs") or set()):
+    if MASTER_REF not in (live.get("refs") or set()):
         problems.append(
-            f"ruleset refs {sorted(live.get('refs') or set())}, expected refs/heads/master"
+            f"ruleset refs {sorted(live.get('refs') or set())}, expected {MASTER_REF}"
+        )
+    scanners = live.get("scanners") or set()
+    if not RULESET_EXPECTED_SCANNERS <= scanners:
+        problems.append(
+            f"code scanning tools {sorted(scanners)}, expected "
+            f"{sorted(RULESET_EXPECTED_SCANNERS)} required"
         )
     bypass = live.get("bypass") or set()
-    if ("RepositoryRole", "pull_request") not in bypass:
+    if RULESET_EXPECTED_BYPASS not in bypass:
         problems.append(
-            f"bypass actors {sorted(f'{a}:{m}' for a, m in bypass)}, "
-            "expected RepositoryRole:pull_request"
+            f"bypass actors {sorted(f'{t}:{i}:{m}' for t, i, m in bypass)}, "
+            "expected RepositoryRole:5:pull_request"
         )
-    unrestricted = sorted(f"{a}:{m}" for a, m in bypass if m != "pull_request")
-    if unrestricted:
-        problems.append(f"unrestricted bypass actors {unrestricted}, expected pull_request only")
+    unexpected = sorted(
+        f"{t}:{i}:{m}" for t, i, m in bypass if (t, i, m) != RULESET_EXPECTED_BYPASS
+    )
+    if unexpected:
+        problems.append(f"unexpected bypass actors {unexpected}")
     return problems
 
 
@@ -287,7 +337,10 @@ def qodo_state(data: dict) -> dict:
     state = "clean" if _head_bound(bound, data["head"]) and not open_titles else (
         "findings" if _head_bound(bound, data["head"]) else "stale"
     )
-    return {"bot": "qodo", "state": state, "bound": bound, "open": len(open_titles)}
+    # Render the bound with the same head prefix the ledger row prints, so a
+    # head-bound verdict never reads as a mismatched (stale) row.
+    shown = _short(data["head"]) if _head_bound(bound, data["head"]) else _short(bound) or None
+    return {"bot": "qodo", "state": state, "bound": shown, "open": len(open_titles)}
 
 
 def greptile_state(data: dict) -> dict:
@@ -393,10 +446,13 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         state = "check-skipped"
     else:
         state = "record-mismatch" if on_head else "not-heard"
+    bound = _short(on_head[-1]["commit"]) if on_head else up_to
+    if bound and _head_bound(bound, data["head"]):
+        bound = _short(data["head"])
     return {
         "bot": "coderabbit",
         "state": state,
-        "bound": _short(on_head[-1]["commit"]) if on_head else up_to,
+        "bound": bound or None,
         "open": len(open_threads),
         "reset": reset.isoformat().replace("+00:00", "Z") if reset else None,
         "refused_at": refused_at,
@@ -846,8 +902,8 @@ def _selftest() -> int:
         {
             "head": head,
             "states": [
-                {"bot": "qodo", "state": "clean", "bound": "0123456", "open": 0},
-                {"bot": "greptile", "state": "findings", "bound": "0123456", "open": 1},
+                {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+                {"bot": "greptile", "state": "findings", "bound": "01234567", "open": 1},
                 {
                     "bot": "coderabbit",
                     "state": "rate-limited",
@@ -858,11 +914,15 @@ def _selftest() -> int:
             ],
         }
     )
-    case("ledger qodo row", ledger[0], "| 01234567 | qodo | 0123456 | - | - | - | - | - | - | clean |")
+    case(
+        "ledger qodo row",
+        ledger[0],
+        "| 01234567 | qodo | 01234567 | - | - | - | - | - | - | clean |",
+    )
     case(
         "ledger greptile row",
         ledger[1],
-        "| 01234567 | greptile | 0123456 | - | - | - | - | - | - | findings |",
+        "| 01234567 | greptile | 01234567 | - | - | - | - | - | - | findings |",
     )
     case(
         "ledger coderabbit row",
@@ -872,7 +932,8 @@ def _selftest() -> int:
     live = {
         "name": "Default",
         "enforcement": "active",
-        "contexts": {"gate", "Analyze (actions)"},
+        "contexts": {"gate": None, "Analyze (actions)": 15368},
+        "scanners": {"CodeQL"},
         "rules": {
             "deletion",
             "pull_request",
@@ -884,28 +945,109 @@ def _selftest() -> int:
         "required_approving_review_count": 0,
         "required_review_thread_resolution": True,
         "refs": {"refs/heads/master"},
-        "bypass": {("RepositoryRole", "pull_request")},
+        "bypass": {("RepositoryRole", 5, "pull_request")},
     }
     case("ruleset matches", ruleset_problems(live), [])
     drifted = {
         **live,
         "name": "Master",
-        "contexts": {"gate", "CodeQL"},
+        "contexts": {"gate": None, "Analyze (actions)": None},
+        "scanners": {"Semgrep"},
         "rules": {"pull_request", "required_status_checks"},
         "refs": {"refs/heads/main"},
-        "bypass": {("RepositoryRole", "always")},
+        "bypass": {("RepositoryRole", 2, "always"), ("User", 123, "pull_request")},
     }
     case(
         "ruleset drift is named",
         ruleset_problems(drifted),
         [
             "ruleset name 'Master', expected 'Default'",
-            "required contexts ['CodeQL', 'gate'], expected ['Analyze (actions)', 'gate']",
+            "required contexts ['Analyze (actions):None', 'gate:None'], expected "
+            "['Analyze (actions):15368', 'gate:None']",
             "missing rules ['code_scanning', 'non_fast_forward', 'required_signatures']",
             "ruleset refs ['refs/heads/main'], expected refs/heads/master",
-            "bypass actors ['RepositoryRole:always'], expected RepositoryRole:pull_request",
-            "unrestricted bypass actors ['RepositoryRole:always'], expected pull_request only",
+            "code scanning tools ['Semgrep'], expected ['CodeQL'] required",
+            "bypass actors ['RepositoryRole:2:always', 'User:123:pull_request'], expected "
+            "RepositoryRole:5:pull_request",
+            "unexpected bypass actors ['RepositoryRole:2:always', 'User:123:pull_request']",
         ],
+    )
+    for name, detail, ref, default, want in [
+        (
+            "literal include covers",
+            {"conditions": {"ref_name": {"include": ["refs/heads/master"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "wildcard include covers",
+            {"conditions": {"ref_name": {"include": ["refs/heads/mas*"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "~ALL covers",
+            {"conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "~DEFAULT_BRANCH covers default",
+            {"conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}},
+            "refs/heads/master",
+            "master",
+            True,
+        ),
+        (
+            "~DEFAULT_BRANCH skips other",
+            {"conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "excluded master is not covered",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/master"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
+        ),
+        (
+            "other branch is not covered",
+            {"conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+    ]:
+        case(name, ruleset_covers(detail, ref, default), want)
+    case(
+        "qodo bound is normalized to the head prefix",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "Review updated until commit 0123456",
+                    }
+                ],
+                "threads": [],
+            }
+        )["bound"],
+        "01234567",
     )
 
     case(

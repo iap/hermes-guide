@@ -347,11 +347,14 @@ each head (manual `/agentic_review` only when Qodo has never reviewed the PR).
 Mention `@coderabbitai` for follow-up chat. See the
 [command reference](https://docs.coderabbit.ai/reference/review-commands).
 
-With `reviews.request_changes_workflow: false`, CodeRabbit submits its review
-as a comment instead of a request-changes block,
-so `reviewDecision` can stay empty even when it has findings. Unresolved
-threads still gate the merge through `required_review_thread_resolution` -
-read the review's threads and summary, not the PR's review decision.
+With `reviews.auto_approvals.enabled: false`, CodeRabbit submits its review as
+a comment instead of a request-changes block, so `reviewDecision` can stay
+empty even when it has findings. `reviews.request_changes_workflow` is a legacy
+alias for the same setting: CodeRabbit reads it as
+`reviews.auto_approvals.enabled`, and setting both to different values turns
+Automatic Approvals off and reports a configuration error. Unresolved threads
+still gate the merge through `required_review_thread_resolution` - read the
+review's threads and summary, not the PR's review decision.
 
 A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
@@ -370,9 +373,9 @@ metadata and static-analysis tools; suppress the extra PR-description summary,
 diagrams, effort estimate, and poem. The file also disables docstring generation
 and the generic docstring-percentage check, since that threshold is not a repo
 requirement. Incorrect or missing contract documentation still merits review.
-Automatic approvals are on, limited to low merge and security risk (a Moderate
-merge-risk rating withholds approval); the built-in finishing-touch code
-generators are off.
+Automatic approvals are off, so CodeRabbit comments on findings instead of
+requesting changes (see the request-changes note above); the built-in
+finishing-touch code generators are off.
 Issue enrichment stays enabled independently; issue planning stays disabled.
 
 `AGENTS.md` is detected automatically; `CONTRIBUTING.md` is explicitly included
