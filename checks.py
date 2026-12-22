@@ -74,6 +74,15 @@ _TIMEOUT = -124
 _CONFIG_PATH_TIMEOUT = 60
 _HOOKS_DOCTOR_TIMEOUT = 90
 
+# A real config.yaml is a few KB; the display scope's own config read stops at
+# this size so a standalone `hermes guide display` stays bounded. The shared
+# `_read_config()` is NOT capped: its consumers (dashboard, memory) act on the
+# parsed values and a refused parse would silently change their verdicts.
+_CONFIG_MAX_BYTES = 1024 * 1024
+# A merge ladder in YAML grows the flattened pair count exponentially; a real
+# config flattens to a few hundred pairs.
+_CONFIG_MAX_PAIRS = 100_000
+
 # Errno values that mean "this path cannot be launched here", mirroring
 # _NOT_EXECUTABLE on the exception path. Anything outside this set is host or
 # process state (out of memory, fd exhaustion, interrupted, timed out), not a
@@ -323,20 +332,117 @@ def _hermes_home():
     return os.path.dirname(path) if path else None
 
 
+def _open_regular(path):
+    """An O_NONBLOCK descriptor for a regular file, or None.
+
+    O_NONBLOCK keeps a FIFO swapped in for the file from blocking the open,
+    and S_ISREG then rejects anything that is not a regular file. A symlink to
+    a regular file is followed (config.yaml is often a dotfile symlink).
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _parse_config(stream):
+    """(mapping, refusal) for a YAML document given as text or a text stream.
+
+    `refusal` names why the merge-expanded pair budget stopped the parse;
+    malformed or non-mapping documents return (None, None). The budget is
+    counted on the composed tree before any construction, so a merge ladder
+    cannot multiply the load. The document is parsed once: construction reuses
+    the composed node tree instead of loading the text again.
+    """
+    try:
+        root = yaml.compose(stream)
+        if root is None:
+            return None, None
+        sizes: dict[int, int] = {}
+        budget = [0, 0]  # [largest mapping, sum of every mapping]
+        _flattened_pairs(root, sizes, budget)
+        if budget[0] > _CONFIG_MAX_PAIRS or budget[1] > _CONFIG_MAX_PAIRS:
+            return None, f"merge expansion exceeds {_CONFIG_MAX_PAIRS} pairs"
+        loader = yaml.SafeLoader("")
+        try:
+            loaded = loader.construct_document(root)
+        finally:
+            loader.dispose()
+    except Exception:
+        return None, None
+    return (loaded if isinstance(loaded, dict) else None), None
+
+
+def _read_config_source(path, limit=None):
+    """(mapping, refusal, byte_size) for a regular config file.
+
+    Opens with O_NONBLOCK and requires a regular file, then streams the text
+    into PyYAML, so no separate decoded copy of the document is held. With
+    `limit`, a file whose UTF-8 size exceeds it is reported as (None, None,
+    size). The merge-expanded pair budget is checked before construction.
+    """
+    fd = _open_regular(path)
+    if fd is None:
+        return None, None, 0
+    try:
+        size = os.fstat(fd).st_size
+    except OSError:
+        os.close(fd)
+        return None, None, 0
+    try:
+        handle = os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        return None, None, size
+    try:
+        with handle:
+            if limit is not None and size > limit:
+                return None, None, size
+            if limit is not None:
+                # Raw bytes, not decoded characters: text-mode newline
+                # normalization would shrink a CRLF file below its real size.
+                raw = handle.read(limit + 1)
+                if len(raw) > limit:
+                    return None, None, size
+                data, refusal = _parse_config(raw.decode("utf-8"))
+            else:
+                with io.TextIOWrapper(handle, encoding="utf-8") as text_handle:
+                    data, refusal = _parse_config(text_handle)
+                    # Record what was consumed, not the size sampled before
+                    # reading: a writer can grow the file during the parse.
+                    with suppress(OSError):
+                        size = max(size, text_handle.tell())
+    except (OSError, UnicodeDecodeError):
+        return None, None, size
+    return data, refusal, size
+
+
 def _read_config():
-    """Return (path, data) for the active config; data is None on parse failure."""
+    """Return (path, data) for the active config; data is None on parse failure.
+
+    A document refused by the merge-expanded pair budget also leaves data None
+    and stores the reason in `config_refusal`, so consumers can tell it apart
+    from malformed YAML.
+    """
     path = _hermes_config_path()
     if not path:
         return None, None
     store = _store()
     if "config_data" not in store:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                loaded = yaml.safe_load(f)
-            # A non-mapping root (list/scalar) is malformed for our purposes.
-            store["config_data"] = loaded if isinstance(loaded, dict) else None
-        except Exception:
-            store["config_data"] = None
+        data, refusal, size = _read_config_source(path)
+        # Recorded so the display scope can apply its own byte cap to a config
+        # that another check already parsed.
+        store["config_bytes"] = size
+        store["config_data"] = data
+        store["config_refusal"] = refusal
     return path, store["config_data"]
 
 
@@ -641,6 +747,14 @@ def check_config_parses():
             "detail": path,
         }
     if data is None:
+        refusal = _store().get("config_refusal")
+        if refusal:
+            return {
+                "id": "CONFIG_UNREADABLE",
+                "status": "unknown",
+                "reason": f"config.yaml {refusal}; not inspected",
+                "detail": path,
+            }
         return {
             "id": "CONFIG_UNPARSEABLE",
             "status": "broken",
@@ -1826,7 +1940,7 @@ def check_hooks_readonly():
             "detail": None,
         }
     config_path = os.path.join(home, constants.CONFIG_FILENAME)
-    if not os.path.isfile(config_path):
+    if not os.path.lexists(config_path):
         # Home is known, so a malformed allowlist is still resolvable: merge
         # it in rather than letting `unknown` hide a real `broken`.
         return _merge_allowlist_json({
@@ -1835,13 +1949,7 @@ def check_hooks_readonly():
             "reason": "config.yaml not found at library-derived home; hooks not inspected",
             "detail": None,
         }, "in-process hooks inspection", home)
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-        if not isinstance(data, dict):
-            data = None
-    except Exception:
-        data = None
+    data, _, _ = _read_config_source(config_path)
     if data is None:
         return _merge_allowlist_json({
             "id": "HOOKS_CONFIG_UNREADABLE",
@@ -2479,11 +2587,18 @@ def check_memory_hygiene():
             "reason": "cannot resolve $HERMES_HOME",
             "detail": None,
         }
-    _, data = _read_config()
+    config_path, data = _read_config()
+    # Configured limits are unknown when the config was refused: skip the
+    # limit comparison but keep the content checks below.
+    limit_refused = data is None and bool(_store().get("config_refusal"))
 
     memories_dir = os.path.join(home, "memories")
     broken = []
     notes = []
+    if limit_refused:
+        notes.append(
+            f"memory limits not verified: config.yaml at {config_path} was not parsed"
+        )
     missing = []
     stores_present = 0
 
@@ -2509,13 +2624,14 @@ def check_memory_hygiene():
         # would still accept.
         size = len(f"\n{constants.MEMORY_ENTRY_DELIMITER}\n".join(entries))
 
-        if size > limit:
-            broken.append(
-                f"{store}: {size}/{limit} chars — over limit; "
-                "writes will be rejected or evicted (consolidate: remove/merge stale entries)"
-            )
-        elif size > 0.85 * limit:
-            notes.append(f"{store}: {size}/{limit} chars — approaching limit")
+        if not limit_refused:
+            if size > limit:
+                broken.append(
+                    f"{store}: {size}/{limit} chars — over limit; "
+                    "writes will be rejected or evicted (consolidate: remove/merge stale entries)"
+                )
+            elif size > 0.85 * limit:
+                notes.append(f"{store}: {size}/{limit} chars — approaching limit")
 
         # Exact duplicates (the tool's own rejection is exact-match, so these
         # can only appear via replace/manual edits — still worth flagging).
@@ -2620,6 +2736,15 @@ def check_memory_hygiene():
         }
     if stores_present == 0:
         return {"status": "healthy", "reason": "no memory files yet (nothing to audit)", "detail": memories_dir}
+    if limit_refused:
+        # Content checks above still ran; confirmed issues (broken) win, but
+        # unchecked limits must not read as a clean result.
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "cannot read config; memory limits not verified",
+            "detail": notes,
+        }
     for store in missing:
         notes.append(f"{store}: not created yet (Hermes creates it on first write)")
     if notes:
@@ -3564,6 +3689,45 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "https://github.com/NousResearch/hermes-agent <home>/hermes-agent`), "
         "then re-run `hermes guide dashboard`."),
     ),
+    "DISPLAY_SKIN_MISSING": (
+        "configured skin missing",
+        ("Hermes silently falls back to the default skin, so the look set in "
+        "`display.skin` is not applied anywhere."),
+        ("Run `hermes skin list` and activate an existing skin with `hermes "
+        "skin use <name>`, then re-run `hermes guide display`."),
+    ),
+    "DISPLAY_SKIN_UNREADABLE": (
+        "skin file unreadable",
+        ("The skin cannot be loaded, so Hermes falls back to the default look "
+        "and every color in the file is ignored."),
+        ("Fix the YAML at the reported path (it must be a mapping with a "
+        "`name`), or delete it, then re-run `hermes guide display`. If that "
+        "path is a symlink, edit or remove the link itself - it can point "
+        "outside $HERMES_HOME."),
+    ),
+    "DISPLAY_SKIN_INVALID_COLORS": (
+        "skin colors invalid",
+        ("A color no surface can parse is dropped, so parts of the skin "
+        "silently render in the terminal default."),
+        ("Replace the listed values with `#rrggbb` hex (or an `rgb()` / "
+        "`ansi256()` color), then re-run `hermes guide display`."),
+    ),
+    "DISPLAY_SKIN_NAME_INVALID": (
+        "skin name invalid",
+        ("A name with path separators or a drive letter can resolve outside "
+        "$HERMES_HOME/skins, so the active skin is not what the skins "
+        "directory lists."),
+        ("Run `hermes skin list` and activate a plain skin name with `hermes "
+        "skin use <name>`, then re-run `hermes guide display`."),
+    ),
+    "DISPLAY_SKIN_UNVERIFIED": (
+        "skin resolution unverified",
+        ("Whether `display.skin` names a real skin could not be checked, so a "
+        "typo may be silently falling back to the default look."),
+        ("Run `hermes skin list` and confirm the configured name appears, "
+        "activate one with `hermes skin use <name>`, or simplify an oversized "
+        "skin document."),
+    ),
 }
 
 _FINDING_STATUSES = ("broken", "unknown")
@@ -4350,7 +4514,8 @@ def check_dashboard():
             "detail": detail,
         }
     # Lazy policy: disabled while node is missing/outdated blocks the build
-    _, cfg = _read_config()
+    config_path, cfg = _read_config()
+    config_refused = cfg is None and bool(_store().get("config_refusal"))
     lazy = True
     if isinstance(cfg, dict):
         sec = cfg.get("security", {})
@@ -4419,6 +4584,16 @@ def check_dashboard():
                 "reason": "web UI build receipt cannot be read",
                 "detail": build_json,
             }
+    if config_refused and not env_disabled:
+        # The config-independent build checks above still ran, but the
+        # lazy-install policy cannot be inferred from defaults. A held
+        # engines result carries its own specific reason.
+        return pending_engines or {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "cannot read config; lazy-install policy not verified",
+            "detail": config_path,
+        }
     if not lazy:
         return pending_engines or {
             "id": "DASHBOARD_LAZY_INSTALL_DISABLED",
@@ -4433,6 +4608,652 @@ def check_dashboard():
         "reason": "dashboard toolchain OK",
         "detail": f"node {installed_node or 'unknown'} npm {installed_npm or 'unknown'}",
     }
+
+
+# --- display --------------------------------------------------------------
+
+# Mirrors the ink renderer's colorize() branches: '#'-prefixed 3/6-digit hex,
+# rgb() with exactly three channels (chalk clamps them), ansi256(any index),
+# and ansi:<one of the 16 names>. The shared parser also accepts bare hex and
+# rgba(), but the renderer silently leaves those uncolored.
+_SKIN_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_SKIN_HEX3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
+# The renderer matches in JavaScript (hermes-ink/src/ink/colorize.ts), and JS
+# \s is not Python \s: no U+0085 or C0 separators, and it does include U+FEFF.
+# The possessive quantifiers keep matching linear on a long digit run; the
+# delimiters are never digits, so the accepted language is unchanged.
+_JS_SPACE = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_SKIN_RGB_RE = re.compile(
+    rf"^rgb\({_JS_SPACE}?[0-9]++(?:,{_JS_SPACE}?[0-9]++){{2}}{_JS_SPACE}?\)$"
+)
+_SKIN_ANSI_RE = re.compile(rf"^ansi256\({_JS_SPACE}?[0-9]++{_JS_SPACE}?\)$")
+
+
+def _builtin_skin_names():
+    """Built-in skin names, or None when the skin engine cannot be consulted.
+
+    Reads the registry directly: list_skins() also opens every user `*.yaml`,
+    and a FIFO without a writer would block the report indefinitely.
+    """
+    try:
+        from hermes_cli.skin_engine import _BUILTIN_SKINS  # type: ignore[import-not-found]
+        return set(_BUILTIN_SKINS)
+    except Exception:
+        return None
+
+
+def _skin_scan(text):
+    """(duplicate-key problems, expanded node count) for a skin document.
+
+    Duplicate detection matches upstream ruamel's policy and runs on the
+    composed tree before any construction: PyYAML's merge expansion mutates
+    shared anchor nodes in place, so scanning during construction would see an
+    inherited key as a duplicate on the anchor's second use. Merge keys are
+    allowed to repeat per mapping and are skipped, but a second `<<` in one
+    mapping is reported because upstream rejects it. The merge-expanded pair
+    count bounds what a load would expand to.
+    """
+    root = yaml.compose(text)
+    if root is None:
+        return [], 0, 0
+    problems: list[str] = []
+    loader = yaml.SafeLoader(text)
+    try:
+        _walk_skin_keys(root, loader, problems)
+    finally:
+        loader.dispose()
+    sizes: dict[int, int] = {}
+    budget = [0, 0]  # [largest mapping, sum of every mapping]
+    _flattened_pairs(root, sizes, budget)
+    return problems, budget[0], budget[1]
+
+
+def _walk_skin_keys(node, loader, problems, visited=None):
+    # Aliases share node objects, so an un-memoized walk expands them
+    # exponentially (a "billion laughs" skin would stall every scope).
+    if visited is None:
+        visited = set()
+    if id(node) in visited:
+        return
+    visited.add(id(node))
+    if isinstance(node, yaml.MappingNode):
+        merge_seen = False
+        seen = set()
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                if merge_seen:
+                    _add_problem(problems, "repeated merge key `<<`")
+                merge_seen = True
+            elif isinstance(key_node, yaml.ScalarNode):
+                key = loader.construct_object(key_node, deep=True)
+                if key in seen and len(problems) < _MAX_REPORTED_PROBLEMS:
+                    problems.append(f"duplicate key {_short_repr(key)}")
+                seen.add(key)
+            _walk_skin_keys(value_node, loader, problems, visited)
+    elif isinstance(node, yaml.SequenceNode):
+        for child in node.value:
+            _walk_skin_keys(child, loader, problems, visited)
+
+
+# A real skin flattens to a few dozen pairs; a merge ladder grows exponentially.
+_SKIN_MAX_PAIRS = 100_000
+
+
+def _merge_sources(node):
+    """Mappings PyYAML's flatten_mapping recurses into for `node`'s merges."""
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    sources = []
+    for key_node, value_node in node.value:
+        if key_node.tag != "tag:yaml.org,2002:merge":
+            continue
+        if isinstance(value_node, yaml.MappingNode):
+            sources.append(value_node)
+        elif isinstance(value_node, yaml.SequenceNode):
+            sources.extend(
+                child for child in value_node.value if isinstance(child, yaml.MappingNode)
+            )
+    return sources
+
+
+def _merge_cycle(node, visiting, done):
+    """True when merge keys recurse back into a mapping being flattened.
+
+    Follows merge edges only, as PyYAML's flatten_mapping does: an ordinary
+    value inside a merged mapping is constructed later, after flattening.
+    """
+    if id(node) in visiting:
+        return True
+    if id(node) in done:
+        return False
+    visiting.add(id(node))
+    try:
+        for source in _merge_sources(node):
+            if _merge_cycle(source, visiting, done):
+                return True
+    finally:
+        visiting.discard(id(node))
+    done.add(id(node))
+    return False
+
+
+def _merge_pairs(node, sizes, budget, active, merge_done):
+    """Pairs a merge value contributes: a mapping or a sequence of mappings.
+
+    Sequence totals are memoized in `sizes` too, so an alias DAG of merge
+    sequences is walked once per node.
+    """
+    if isinstance(node, yaml.MappingNode):
+        return _mapping_pairs(node, sizes, budget, active, merge_done)
+    if isinstance(node, yaml.SequenceNode):
+        if id(node) in sizes:
+            return sizes[id(node)]
+        if id(node) in active:
+            return 0
+        active.add(id(node))
+        try:
+            total = sum(
+                _merge_pairs(child, sizes, budget, active, merge_done)
+                for child in node.value
+            )
+        finally:
+            active.discard(id(node))
+        sizes[id(node)] = total
+        return total
+    return 0
+
+
+def _mapping_pairs(node, sizes, budget, active, merge_done):
+    """Own plus merge-expanded pairs of one mapping, memoized.
+
+    Merge sources are counted through their own merge keys only; their
+    ordinary children are not walked here. A child that merges an active
+    mapping therefore never sees an incomplete 0: the parent's total is final
+    before any ordinary child is counted.
+
+    flatten_mapping copies each merged anchor's pairs into the target, so a
+    merge ladder grows exponentially. A merge cycle (merge keys recursing back
+    into a mapping being flattened) has no finite count; it marks the budget
+    exceeded instead.
+    """
+    if id(node) in sizes:
+        return sizes[id(node)]
+    if id(node) in active:
+        return 0
+    if _merge_cycle(node, set(), merge_done):
+        budget[0] = budget[1] = max(_CONFIG_MAX_PAIRS, _SKIN_MAX_PAIRS) + 1
+    active.add(id(node))
+    try:
+        own = 0
+        merged = 0
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                merged += _merge_pairs(value_node, sizes, budget, active, merge_done)
+            else:
+                own += 1
+        total = own + merged
+    finally:
+        active.discard(id(node))
+    sizes[id(node)] = total
+    budget[0] = max(budget[0], total)
+    budget[1] += total
+    return total
+
+
+def _walk_pairs(node, sizes, budget, seen, merge_done):
+    """Count every mapping in the composed tree (aliases once)."""
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, yaml.MappingNode):
+        _mapping_pairs(node, sizes, budget, set(), merge_done)
+        for key_node, value_node in node.value:
+            if key_node.tag != "tag:yaml.org,2002:merge":
+                # A complex key is constructed before PyYAML rejects it as
+                # unhashable, so its subtree counts against the budget too.
+                _walk_pairs(key_node, sizes, budget, seen, merge_done)
+            _walk_pairs(value_node, sizes, budget, seen, merge_done)
+    elif isinstance(node, yaml.SequenceNode):
+        for child in node.value:
+            _walk_pairs(child, sizes, budget, seen, merge_done)
+
+
+def _flattened_pairs(node, sizes, budget):
+    """Budget every mapping's merge-expanded pair count in the tree.
+
+    PyYAML flattens a mapping before it constructs its values, so a child that
+    merges its parent is finite; only merge cycles are refused. Sequence
+    aliases are constructed once per node and do not multiply, and a recursive
+    alias contributes 0 (the loader constructs it once).
+    """
+    _walk_pairs(node, sizes, budget, set(), set())
+
+
+# The TUI colorizer's named ANSI colors (its ansi:<name> switch).
+_ANSI_COLOR_NAMES = frozenset((
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    "blackBright", "redBright", "greenBright", "yellowBright",
+    "blueBright", "magentaBright", "cyanBright", "whiteBright",
+))
+
+
+def _skin_color_ok(value):
+    """A color the ink renderer applies: `#`-hex (3 or 6 digits), `rgb()` (3 channels), `ansi256()`, or `ansi:<name>`."""
+    if not isinstance(value, str):
+        return False
+    if _SKIN_HEX_RE.match(value) or _SKIN_HEX3_RE.match(value):
+        return True
+    if value.startswith("ansi:"):
+        return value[len("ansi:"):] in _ANSI_COLOR_NAMES
+    return bool(_SKIN_RGB_RE.match(value) or _SKIN_ANSI_RE.match(value))
+
+
+def _display_home():
+    """$HERMES_HOME for the display check: in-process only, never a subprocess."""
+    return _hermes_home_from_library() or os.environ.get("HERMES_HOME")
+
+
+def _display_config(home):
+    """(path, data) for the display check: in-process only, never a subprocess.
+
+    Uses the run's cached config when another check already read it; otherwise
+    reads $HERMES_HOME/config.yaml directly, so a missing file never starts
+    `hermes config path` (60 s timeout). The read is non-blocking, requires a
+    regular file, and both paths cap the config at _CONFIG_MAX_BYTES and the
+    merge-expanded pair count at _CONFIG_MAX_PAIRS, so a swapped-in FIFO, an
+    enormous config or a merge ladder cannot hang or exhaust the display report.
+    """
+    store = _store()
+    if "config_path" in store and "config_data" in store:
+        # A config already parsed by the config check pays the same cap as a
+        # standalone display read.
+        if store.get("config_bytes", 0) > _CONFIG_MAX_BYTES:
+            return store["config_path"], None
+        return store["config_path"], store["config_data"]
+    path = os.path.join(home, constants.CONFIG_FILENAME)
+    # lexists, not isfile: a FIFO or directory named config.yaml must reach the
+    # regular-file check in _read_config_source (CONFIG_UNREADABLE), not read
+    # as "not found".
+    if not os.path.lexists(path):
+        return None, None
+    data, _, _ = _read_config_source(path, _CONFIG_MAX_BYTES)
+    return path, data
+
+
+def _is_link_or_junction(path):
+    """True for a symlink, or on Windows a junction/reparse point.
+
+    Python 3.11 has no os.path.isjunction and islink() does not see junctions.
+    """
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _open_skin_fd(path):
+    """(fd, is_link) for a skin file, never following a final-component link.
+
+    POSIX opens with O_NOFOLLOW and maps ELOOP to a link. Windows has no
+    O_NOFOLLOW: it opens the reparse point itself with
+    FILE_FLAG_OPEN_REPARSE_POINT and reports it as a link when its attributes
+    carry FILE_ATTRIBUTE_REPARSE_POINT, so a symlink swapped in after the path
+    check is never followed. Raises OSError when the file cannot be opened.
+    """
+    if os.name != "nt":
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        try:
+            return os.open(path, flags), False
+        except OSError as exc:
+            if exc.errno == _errno.ELOOP:
+                return None, True
+            raise
+    return _open_skin_fd_windows(path)
+
+
+def _open_skin_fd_windows(path):
+    """Windows no-follow open via CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        raise OSError(_errno.ENOSYS, "no windll")
+    kernel32 = windll.kernel32
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+
+    class _AttributeTagInfo(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+
+    handle = kernel32.CreateFileW(
+        path,
+        0x80000000,  # GENERIC_READ
+        0x7,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        None,
+        3,  # OPEN_EXISTING
+        0x00200000,  # FILE_FLAG_OPEN_REPARSE_POINT
+        None,
+    )
+    win_error = getattr(ctypes, "WinError")
+    if not handle or handle == wintypes.HANDLE(-1).value:
+        raise win_error(kernel32.GetLastError())
+    try:
+        info = _AttributeTagInfo()
+        if not kernel32.GetFileInformationByHandleEx(
+            handle, 9, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            raise win_error(kernel32.GetLastError())
+        if info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            return None, True
+        open_osfhandle = getattr(msvcrt, "open_osfhandle")
+        fd = open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        handle = None  # the descriptor owns the handle now
+        return fd, False
+    finally:
+        if handle is not None:
+            kernel32.CloseHandle(handle)
+
+
+def _within_dir(path, root):
+    """True when `path` is `root` or below it (case-insensitive on Windows)."""
+    path, root = os.path.normcase(path), os.path.normcase(root)
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def _plain_skin_name(name):
+    """True when `name` is a bare file stem, so the join stays inside skins/."""
+    return (
+        bool(name)
+        and name not in (".", "..")
+        and name.isprintable()
+        and os.path.basename(name) == name
+        and "\\" not in name  # POSIX basename does not split a Windows separator
+    )
+
+
+# A hostile skin can repeat one alias to grow any diagnostic list; cap it.
+_MAX_REPORTED_PROBLEMS = 50
+# A real skin is a few KB; cap the file before reading or composing it.
+_SKIN_MAX_BYTES = 1024 * 1024
+
+
+def _short_repr(value, limit=60):
+    """repr() bounded to `limit` characters, without formatting a long scalar in full."""
+    text = repr(value[:limit]) if isinstance(value, (str, bytes)) else repr(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _add_problem(problems, message):
+    """Append a diagnostic message while under the cap."""
+    if len(problems) < _MAX_REPORTED_PROBLEMS:
+        problems.append(message)
+
+
+def _skin_value_text(value):
+    """Bounded rendering of a color value for the report.
+
+    A nested sequence alias makes repr() expand the same object once per
+    reference, so only scalars are quoted and everything else is described by
+    its type.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return _short_repr(value)
+    return f"<{type(value).__name__}>"
+
+
+def _skin_key_text(key):
+    """A color key safe for the text report: printable keys as-is, capped."""
+    if isinstance(key, str) and key.isprintable():
+        return key if len(key) <= 60 else key[:57] + "..."
+    return _short_repr(key)
+
+
+def _skin_color_problems(colors):
+    """Skin color entries no surface can parse (hex, rgb(), ansi256() and ansi:<name> are accepted)."""
+    if colors is None:
+        return []
+    if not isinstance(colors, dict):
+        return ["colors is not a mapping"]
+    problems: list[str] = []
+    # Aliases share one object: validate each distinct value once, so a long
+    # scalar reused by thousands of entries is scanned once, not per entry.
+    checked: dict[int, bool] = {}
+    # Sort on the bounded text: a YAML mapping may mix string keys with
+    # int/bool/null, and sorted() on the raw keys raises TypeError.
+    for key, value in sorted(colors.items(), key=lambda item: _short_repr(item[0])):
+        if not isinstance(key, str):
+            _add_problem(
+                problems, f"{_skin_key_text(key)}={_skin_value_text(value)} (key is not a string)"
+            )
+            continue
+        ident = id(value)
+        if ident not in checked:
+            checked[ident] = _skin_color_ok(value)
+        if not checked[ident]:
+            _add_problem(problems, f"{_skin_key_text(key)}={_skin_value_text(value)}")
+    return problems
+
+
+def check_display():
+    """Audit the display skin: the configured name resolves and its YAML is usable.
+
+    `display.skin` is applied silently: a typo, or a skin file that fails to
+    parse, falls back to the `default` skin with no error on any surface, and
+    `hermes doctor` does not inspect skins at all.
+    """
+    home = _display_home()
+    if not home:
+        return {
+            "id": "HOME_UNRESOLVED",
+            "status": "unknown",
+            "reason": "cannot resolve $HERMES_HOME",
+            "detail": None,
+        }
+    path, config = _display_config(home)
+    if path is None:
+        return {
+            "id": "CONFIG_PATH_UNRESOLVED",
+            "status": "unknown",
+            "reason": "config.yaml was not found under $HERMES_HOME",
+            "detail": os.path.join(home, constants.CONFIG_FILENAME),
+        }
+    if not isinstance(config, dict):
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "config.yaml could not be read as a mapping",
+            "detail": path,
+        }
+    display = config.get("display")
+    display = display if isinstance(display, dict) else {}
+    raw = display.get("skin")
+    skin = raw.strip() if isinstance(raw, str) and raw.strip() else "default"
+    if not _plain_skin_name(skin):
+        # Never follow a name outside $HERMES_HOME/skins: the check quotes what
+        # it reads back in its report, so a path-like name would leak an
+        # unrelated YAML file's contents into text/JSON output.
+        return {
+            "id": "DISPLAY_SKIN_NAME_INVALID",
+            "status": "broken",
+            "reason": f"display.skin {skin!r} is not a plain skin name",
+            "detail": os.path.join(home, "skins"),
+        }
+    skins_dir = os.path.join(home, "skins")
+    user_file = os.path.join(skins_dir, f"{skin}.yaml")
+    # A bare name can still open an outside file through a link. Neither the
+    # skins dir nor the file is allowed to resolve out of the home: a link is
+    # reported before anything resolves it (realpath would stats the target
+    # and an unavailable network share would stall the report), and the check
+    # never quotes content from outside the skins dir.
+    if _is_link_or_junction(skins_dir):
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} lives in a linked skins directory; not followed",
+            "detail": user_file,
+        }
+    if not _within_dir(os.path.realpath(skins_dir), os.path.realpath(home)):
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} lives in a skins directory outside $HERMES_HOME",
+            "detail": user_file,
+        }
+    if _is_link_or_junction(user_file):
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} is a link; not followed",
+            "detail": user_file,
+        }
+    # lexists, not isfile: an existing FIFO or directory must reach the
+    # regular-file check below instead of falling through to built-in lookup.
+    if os.path.lexists(user_file):
+        try:
+            # The open itself must not follow a link swapped in after the checks
+            # above (O_NOFOLLOW on POSIX, FILE_FLAG_OPEN_REPARSE_POINT on
+            # Windows); O_NONBLOCK keeps a swapped-in FIFO from blocking the
+            # open, and the descriptor is then required to be a regular file.
+            try:
+                fd, is_link = _open_skin_fd(user_file)
+            except OSError as exc:
+                if exc.errno in (_errno.ENOENT, _errno.ENOTDIR):
+                    # The entry vanished between lexists() and the open (or a
+                    # path component became a file or a swapped-in directory
+                    # link no longer contains it): not a broken skin.
+                    return {
+                        "id": "DISPLAY_SKIN_UNVERIFIED",
+                        "status": "unknown",
+                        "reason": f"skin {skin!r} disappeared before it could be read",
+                        "detail": user_file,
+                    }
+                raise
+            if is_link:
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": f"skin {skin!r} is a link; not followed",
+                    "detail": user_file,
+                }
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": f"skin {skin!r} is not a regular file",
+                    "detail": user_file,
+                }
+            with os.fdopen(fd, "rb") as handle:
+                raw = handle.read(_SKIN_MAX_BYTES + 1)
+            if len(raw) > _SKIN_MAX_BYTES:
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": f"skin {skin!r} is larger than {_SKIN_MAX_BYTES} bytes",
+                    "detail": user_file,
+                }
+            text = raw.decode("utf-8-sig")
+            key_problems, expanded, aggregate = _skin_scan(text)
+            if key_problems:
+                # Report before safe_load: it expands merge aliases, which a
+                # deep merge ladder can make expensive on an invalid skin.
+                return {
+                    "id": "DISPLAY_SKIN_UNREADABLE",
+                    "status": "broken",
+                    "reason": f"skin {skin!r} has duplicate keys",
+                    "detail": key_problems,
+                }
+            if expanded > _SKIN_MAX_PAIRS or aggregate > _SKIN_MAX_PAIRS:
+                return {
+                    "id": "DISPLAY_SKIN_UNVERIFIED",
+                    "status": "unknown",
+                    "reason": (
+                        f"skin {skin!r} expands to {expanded} merged YAML pairs"
+                        f" ({aggregate} across mappings)"
+                    ),
+                    "detail": user_file,
+                }
+            data = yaml.safe_load(text)
+        except Exception as exc:  # health: any parse failure loads the default skin
+            return {
+                "id": "DISPLAY_SKIN_UNREADABLE",
+                "status": "broken",
+                "reason": f"skin {skin!r} does not parse ({type(exc).__name__})",
+                "detail": user_file,
+            }
+        # Upstream's loader accepts any mapping that has the key (`"name" in data`);
+        # an empty name still loads, so do not require it to be truthy.
+        if not isinstance(data, dict) or "name" not in data:
+            return {
+                "id": "DISPLAY_SKIN_UNREADABLE",
+                "status": "broken",
+                "reason": f"skin {skin!r} is not a mapping with a `name`",
+                "detail": user_file,
+            }
+        problems = _skin_color_problems(data.get("colors"))
+        # The TUI overlays a paired palette on top of `colors`; an invalid value
+        # there is dropped just like an invalid base color.
+        for overlay in ("light_colors", "dark_colors"):
+            problems += [f"{overlay}.{problem}" for problem in _skin_color_problems(data.get(overlay))]
+        if problems:
+            return {
+                "id": "DISPLAY_SKIN_INVALID_COLORS",
+                "status": "broken",
+                "reason": f"skin {skin!r} has unparsable color values",
+                "detail": problems,
+            }
+        return {"status": "healthy", "reason": f"skin {skin!r} loads", "detail": user_file}
+    if skin == "default":
+        return {"status": "healthy", "reason": "skin 'default' is built in", "detail": None}
+    builtin = _builtin_skin_names()
+    if builtin is None:
+        return {
+            "id": "DISPLAY_SKIN_UNVERIFIED",
+            "status": "unknown",
+            "reason": f"skin {skin!r} is not a user file and the built-in list is unavailable",
+            "detail": os.path.join(home, "skins"),
+        }
+    if skin not in builtin:
+        return {
+            "id": "DISPLAY_SKIN_MISSING",
+            "status": "broken",
+            "reason": f"display.skin names {skin!r}, which is not a built-in or user skin",
+            "detail": ", ".join(sorted(builtin)),
+        }
+    return {"status": "healthy", "reason": f"skin {skin!r} is built in", "detail": None}
 
 
 # --- runner ---------------------------------------------------------------
@@ -4464,6 +5285,9 @@ _CHECKS = [
     # logs/agent.log) — "gateway_health" is longer than the surface; the
     # function keeps the longer name for grep-ability.
     ("gateway", check_gateway_health),
+    # Label is "display" (the display skin surface: display.skin and its
+    # $HERMES_HOME/skins/<name>.yaml file) — one label per user-facing surface.
+    ("display", check_display),
 ]
 
 def check_plugin_update():

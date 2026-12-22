@@ -1,7 +1,7 @@
 ---
 name: diagnosing-cli
 description: "Diagnose and fix Hermes Agent classic CLI issues (prompt_toolkit REPL, cli.py HermesCLI): rendering artifacts, themes/skins, busy indicators, encoding, and launch/resume. Use for hermes --cli, piped input, and the classic spinner."
-version: 1.0.3
+version: 1.1.3
 metadata:
   hermes:
     tags: [hermes, cli, prompt_toolkit, windows, troubleshooting, diagnosing]
@@ -135,6 +135,10 @@ even though no TUI is running in that session.
 - Built-in skins load from `hermes_cli/skin_engine.py`; unknown skins fall back to `default`
 - Consoles with poor glyph coverage: prefer ASCII-ish faces (e.g. `(>_<)`, `(^_^)`, `(o_o)`) and box-drawing `tool_prefix` like `|`
 - Save skin YAML as UTF-8 WITHOUT BOM (a BOM inside a folded YAML scalar silently breaks parsing)
+- CLI verbs: `hermes skin list`, `hermes skin use <name>`, and `hermes skin set <key> "#rrggbb"` (edits ONE color key of the active skin in place; `<key>` must be a `colors` key — a non-color key such as `tool_prefix` is written under `colors` instead of changing that field; it requires six-digit hex and rewrites the YAML, dropping comments; quote the hex with double quotes, which work in every shell - an unquoted `#` starts a comment in Bash). On a built-in, `set` first forks the skin to `<name>-custom` and switches to it (an existing `<name>-custom.yaml` is overwritten without warning - back up a custom skin or rename it first)
+- The `set` fork keeps only `colors`, `branding`, and `tool_prefix`: `spinner`, `banner_logo`/`banner_hero`, `light_colors`/`dark_colors`, `tool_emojis`, and `customCSS` are dropped from the fork
+- Paired `light_colors` / `dark_colors` overlays are read by the Node TUI only: the desktop app converts `colors` into one palette for both of its modes, and the classic prompt_toolkit palette ignores them
+- `hermes skin list` does not show a user skin that shadows a built-in name (a `slate.yaml` still lists as the built-in `slate`), while the loader prefers the user file - do not use the list alone to decide which file is active
 - Visual editor: `npx -y hermes-mod` (community tool; honors HERMES_HOME)
 
 ## 5. Windows-specific troubleshooting
@@ -247,4 +251,4 @@ Run `/indicator ascii` in the classic CLI for an immediate fix, then persist by 
 
 ---
 
-*Facts re-verified 2026-11-09 against upstream source at commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (skin_engine.py, config_defaults.py, stdio.py, gateway.py, hermes_cli/cli_tui_mixin.py, hermes_cli/update_cmd.py, hermes_cli/doctor_platform.py, hermes_cli/active_sessions.py, hermes_cli/cli_voice_mixin.py), upstream docs (installation.md), the issue tracker (classic CLI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741). Classic CLI gateway path verified 2026-11-09 against the runtime checkout (`cli.py` HermesCLI, `gateway_agent.py`, `gateway_connection.py`, `gateway_client.py`): classic CLI is gateway-backed, and the spinner path is `cli_tui_mixin.py` through to `gateway_client.py` `rpc`. Cursor/VS Code spinner-flood playbook carried from diagnosing-cli-tui, re-verified 2026-11-06 against commit `9bda154d`. Split from diagnosing-cli-tui (#467, #468, #469); POSIX procedure expanded from the Windows baseline only where the source paths are the same. Re-verified 2026-12-06 against upstream main `900453ec`: line numbers refreshed (tick 125, `subagent_rows` 144, `call` 499, `call_tagged` 582, `rpc` websocket.send 248). Re-verify before reuse.*
+*Facts re-verified 2026-12-20 against the live Windows install (Hermes v2026.9.24) and upstream head `92967c2ebf5a57ca6434437cf27e85c2d4b020fc` (hermes_cli/skin_engine.py, hermes_cli/skin_cmd.py, ui-tui/src/theme.ts): skin CLI verbs, the field-dropping `skin set` fork, paired-palette consumer (TUI only), and list-vs-loader precedence. Prior pass 2026-11-09 against upstream source at commit `f97608f178d1ffeca59860195ab7da295f7c8e5f` (skin_engine.py, config_defaults.py, stdio.py, gateway.py, hermes_cli/cli_tui_mixin.py, hermes_cli/update_cmd.py, hermes_cli/doctor_platform.py, hermes_cli/active_sessions.py, hermes_cli/cli_voice_mixin.py), upstream docs (installation.md), the issue tracker (classic CLI rows, states noted), and the live Windows 10 desktop install (v0.21.1, `.venv`, Windows Terminal 1.24.12741). Classic CLI gateway path verified 2026-11-09 against the runtime checkout (`cli.py` HermesCLI, `gateway_agent.py`, `gateway_connection.py`, `gateway_client.py`): classic CLI is gateway-backed, and the spinner path is `cli_tui_mixin.py` through to `gateway_client.py` `rpc`. Cursor/VS Code spinner-flood playbook carried from diagnosing-cli-tui, re-verified 2026-11-06 against commit `9bda154d`. Split from diagnosing-cli-tui (#467, #468, #469); POSIX procedure expanded from the Windows baseline only where the source paths are the same. Re-verified 2026-12-06 against upstream main `900453ec`: line numbers refreshed (tick 125, `subagent_rows` 144, `call` 499, `call_tagged` 582, `rpc` websocket.send 248). Re-verify before reuse.*
