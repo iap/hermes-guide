@@ -9,7 +9,9 @@ Before merging, all three facts must be true on the current head:
 
 - Qodo has a review verdict on the current head with no open findings.
 - Greptile has a review verdict on the current head with no open findings.
-- CodeRabbit has a **review record** on the current head with a clean verdict.
+- CodeRabbit has a **review record** on the current head with a clean verdict
+  (a review row, or a comment-only clean review: a head-bound `CodeRabbit`
+  check-run with conclusion `success` whose summary names the head).
 
 An unresolved thread from any reviewer bot blocks the merge through
 `required_review_thread_resolution`, whatever that bot's verdict says.
@@ -134,6 +136,11 @@ way to decide "should I trigger?". Run it before posting any trigger command.
          --jq ".[] | select(.commit_id|startswith(\"$HEAD_SHA\")) | {user: .user.login, state, submitted_at}"
        gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" --paginate \
          --jq ".check_runs[] | select(.name==\"CodeRabbit\") | {status, conclusion, completed_at}"
+       # CodeRabbit summary comments: a comment-only clean review has no
+       # review row, and its summary names the reviewed head (sourceCommitId,
+       # or `up to <short sha>` on older summaries):
+       gh api "repos/$REPO/issues/<PR>/comments?per_page=100" --paginate \
+         --jq '.[] | select(.user.login=="coderabbitai[bot]") | {updated_at, body: .body[0:200]}'
        # PR-wide history (never-reviewed decisions); body retained so a full
        # review (@coderabbitai full review) stays distinguishable from an
        # incremental (@coderabbitai review):
@@ -144,7 +151,10 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        # A trigger is pending only; classify it as accepted only when a
        # record for the SAME bot exists on this head: for CodeRabbit, a
        # review row authored by it AND a `CodeRabbit` check-run whose
-       # conclusion is `success`; for Qodo, a review row or summary comment
+       # conclusion is `success` - or, for a comment-only review with no
+       # findings (which posts no review row), the `CodeRabbit` check-run on
+       # the head plus its summary comment whose `sourceCommitId` (or `up to`
+       # sha) names this head; for Qodo, a review row or summary comment
        # from its login. A `skipped`, `neutral`, `cancelled` or failed
        # check-run is not acceptance, and another bot's review row is not
        # acceptance either:
