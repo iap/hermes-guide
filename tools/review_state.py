@@ -307,20 +307,28 @@ def greptile_state(data: dict) -> dict:
     approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
     changes = [r["submitted"] for r in submitted if r["state"] == "CHANGES_REQUESTED"]
     blocking = bool(changes) and (not approved or max(approved) <= max(changes))
+    check_clean = bool(check and check["conclusion"] == "success")
     if open_threads or blocking:
         state = "findings"
     elif on_head:
         state = "clean"
-    elif check and check["conclusion"] == "success":
+    elif check_clean:
         # The check runs on the head commit by construction, so with no
         # unresolved threads it is head-bound evidence of a clean pass.
         state = "clean"
     else:
         state = "not-heard"
+    # A clean check-run is bound to the head by construction; carry it so the
+    # generated ledger row names the reviewed head instead of '-'.
+    bound = (
+        _short(on_head[-1]["commit"])
+        if on_head
+        else (_short(data["head"]) if check_clean else None)
+    )
     return {
         "bot": "greptile",
         "state": state,
-        "bound": _short(on_head[-1]["commit"]) if on_head else None,
+        "bound": bound,
         "open": len(open_threads),
     }
 
@@ -608,26 +616,24 @@ def _selftest() -> int:
         )["state"],
         "check-skipped",
     )
-    case(
-        "greptile head-bound check is evidence",
-        greptile_state(
-            {
-                "head": head,
-                "reviews": [],
-                "checks": [
-                    {
-                        "name": "Greptile Review",
-                        "status": "completed",
-                        "conclusion": "success",
-                        "started": "2026-12-19T01:00:00Z",
-                        "summary": "",
-                    }
-                ],
-                "threads": [],
-            }
-        )["state"],
-        "clean",
+    greptile_check_only = greptile_state(
+        {
+            "head": head,
+            "reviews": [],
+            "checks": [
+                {
+                    "name": "Greptile Review",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started": "2026-12-19T01:00:00Z",
+                    "summary": "",
+                }
+            ],
+            "threads": [],
+        }
     )
+    case("greptile head-bound check is evidence", greptile_check_only["state"], "clean")
+    case("greptile check-only verdict is bound to the head", greptile_check_only["bound"], "01234567")
     case(
         "greptile review on head is clean",
         greptile_state(
