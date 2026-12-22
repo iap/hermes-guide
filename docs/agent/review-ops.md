@@ -76,7 +76,7 @@ different surface, and each surface has a decoy.
 | Bot | Binding fact | Not evidence |
 |---|---|---|
 | Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
-| Greptile | the `Greptile Review` check-run on the head, the review's head sha, and the open-thread inventory | check `success` alone, a comment's mutable `commit_id` |
+| Greptile | the `Greptile Review` check-run on the head commit (read from `commits/<head>/check-runs`; its summary names the files reviewed and comments added) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit, a comment's mutable `commit_id` |
 | CodeRabbit | the check-run conclusion on the head and the summary's `up to` sha | a `skipped` check, a rate-limit notice, a `DISMISSED` row |
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
@@ -196,11 +196,15 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      history. With automatic reviews off and no trigger on this head, it is the
      normal unqueued state: once Qodo and Greptile are clean on the head,
      request the one review (the trigger table below). After a trigger, it can
-     be a rate limit or a refusal: classify from the reset reply, then record
-     it, do not re-trigger on the same head, and escalate or wait for a new
-     head. `next_action` withholds `TRIGGER_CODERABBIT_ONCE` while Qodo or
-     Greptile is not clean on the head. Poll with the step-2 commands; do not
-     re-post to "check" whether it ran.
+     be a rate limit or a refusal: classify from the reset reply, record it,
+     and do not re-post while a review is pending or after it was served. A
+     refused request (rate-limit reply with a reset time) gets at most one
+     retry at `reset_at`, only while the head is unchanged - see "Rate limits:
+     retry timing" - never a second retry on the same head; otherwise wait for
+     a new head or escalate. `next_action` withholds `TRIGGER_CODERABBIT_ONCE`
+     while Qodo or Greptile is not clean on the head and allows that one retry
+     only after the reset. Poll with the step-2 commands; do not re-post to
+     "check" whether it ran.
    - A silent bot is "not heard," never "clean," and never a reason to
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
@@ -275,11 +279,11 @@ minutes". The window rolls, so N changes per attempt.
    `no-response`: record it and stop. Observed: reply in 10 s, review 6-8 min
    after trigger; some triggers produced no record at all.
 5. A second limit reply replaces `reset_at`; keep the earlier row.
-6. Expect the retry to be refused again: the observed allowance here is
-   roughly one CodeRabbit review per hour, shared by every open PR, so a retry
-   at the estimated reset often gets a fresh estimate. Probe with
-   `@coderabbitai rate limit` (a chat command, not a review trigger) instead of
-   re-posting the trigger, and keep one guarded retry queued for the window.
+6. A retry can be refused again: the observed allowance here is roughly one
+   CodeRabbit review per hour, shared by every open PR. Probe with
+   `@coderabbitai rate limit` (a chat command, not a review trigger) while
+   waiting instead of re-posting early, and keep at most the single guarded
+   retry of step 3 queued for the window.
 
 ### Review ledger
 

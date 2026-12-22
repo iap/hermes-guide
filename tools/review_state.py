@@ -283,7 +283,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     }
 
 
-def next_action(states: list[dict], cr_trigger: bool) -> str:
+def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) -> str:
     by = {s["bot"]: s for s in states}
     auto_open = by["qodo"]["open"] + by["greptile"]["open"]
     if auto_open:
@@ -307,6 +307,10 @@ def next_action(states: list[dict], cr_trigger: bool) -> str:
     if cr["state"] in {"pending", "findings", "record-mismatch"}:
         return "WAIT_CODERABBIT"
     if cr_trigger:
+        # One trigger per head; a request refused with a rate-limit reply is
+        # not a review, so exactly one retry is allowed after reset_at.
+        if cr_retry:
+            return "TRIGGER_CODERABBIT_ONCE"
         return "WAIT_CODERABBIT"
     return "TRIGGER_CODERABBIT_ONCE"
 
@@ -324,16 +328,29 @@ def evaluate(data: dict, now: datetime) -> dict:
         for c in triggers
         if boundary is None or (_ts(c["created"]) or now) >= boundary
     ]
-    cr_trigger = any(
-        re.match(r"^@coderabbitai", c["body"] or "") for c in on_head_triggers
-    )
+    cr_triggers = [
+        c for c in on_head_triggers if re.match(r"^@coderabbitai", c["body"] or "")
+    ]
+    cr_trigger = bool(cr_triggers)
     open_threads = [t for t in data["threads"] if not t["resolved"]]
     gate_rows = [s for s in data["statuses"] if s["context"] == "gate"]
     gate = max(gate_rows, key=lambda s: s["created"]) if gate_rows else None
     gate_ok = bool(gate and gate["state"] == "success")
-    codeql = _latest_check(data["checks"], "CodeQL")
-    ci_ok = gate_ok and bool(codeql and codeql["conclusion"] == "success")
-    action = next_action(states, cr_trigger)
+    # Required contexts: the `gate` commit status and the `Analyze (actions)`
+    # check run; CodeQL is enforced by the ruleset's code_scanning rule and
+    # reflected in merge_state.
+    analyze = _latest_check(data["checks"], "Analyze (actions)")
+    ci_ok = gate_ok and bool(analyze and analyze["conclusion"] == "success")
+    cr_state = next(s for s in states if s["bot"] == "coderabbit")
+    cr_comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
+    latest_cr = max(cr_comments, key=lambda c: c["updated"]) if cr_comments else None
+    cr_retry = bool(
+        len(cr_triggers) == 1
+        and cr_state.get("reset")
+        and latest_cr is not None
+        and (_ts(latest_cr["updated"]) or now) >= (_ts(cr_triggers[0]["created"]) or now)
+    )
+    action = next_action(states, cr_trigger, cr_retry)
     blockers: list[str] = []
     if not ci_ok:
         blockers.append("ci")
@@ -678,6 +695,150 @@ def _selftest() -> int:
     case(
         "coderabbit trigger on head blocks",
         next_action(states("clean", "clean", "not-heard"), True),
+        "WAIT_CODERABBIT",
+    )
+    case(
+        "rate-limited retry allowed after reset",
+        next_action(
+            [
+                {"bot": "qodo", "state": "clean", "open": 0},
+                {"bot": "greptile", "state": "clean", "open": 0},
+                {
+                    "bot": "coderabbit",
+                    "state": "check-skipped",
+                    "open": 0,
+                    "reset": "2026-12-19T02:32:10Z",
+                },
+            ],
+            True,
+            True,
+        ),
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "no second retry after a second refusal",
+        next_action(
+            [
+                {"bot": "qodo", "state": "clean", "open": 0},
+                {"bot": "greptile", "state": "clean", "open": 0},
+                {
+                    "bot": "coderabbit",
+                    "state": "check-skipped",
+                    "open": 0,
+                    "reset": "2026-12-19T02:32:10Z",
+                },
+            ],
+            True,
+            False,
+        ),
+        "WAIT_CODERABBIT",
+    )
+
+    def gate_data(analyze, comments=None, code_check="skipped"):
+        qodo_clean = [
+            {
+                "user": QODO_LOGIN,
+                "created": "2026-12-19T01:30:00Z",
+                "updated": "2026-12-19T01:30:00Z",
+                "body": f"Review updated until commit {head}",
+            }
+        ]
+        return {
+            "head": head,
+            "reviews": [],
+            "comments": qodo_clean + (comments or []),
+            "checks": [
+                {
+                    "name": "Greptile Review",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started": "2026-12-19T01:00:00Z",
+                    "summary": "",
+                },
+                {
+                    "name": "CodeRabbit",
+                    "status": "completed",
+                    "conclusion": code_check,
+                    "started": "2026-12-19T01:00:00Z",
+                    "summary": "",
+                },
+                {
+                    "name": "Analyze (actions)",
+                    "status": "completed" if analyze else "in_progress",
+                    "conclusion": analyze,
+                    "started": "2026-12-19T01:00:00Z",
+                    "summary": "",
+                },
+            ],
+            "statuses": [
+                {"context": "gate", "state": "success", "created": "2026-12-19T01:00:00Z"}
+            ],
+            "merge_state": "CLEAN",
+            "threads": [],
+            "head_commit": "2026-12-18T23:00:00Z",
+        }
+
+    eval_now = datetime(2026, 12, 19, 2, 40, tzinfo=timezone.utc)
+    case(
+        "ci ok with Analyze (actions) success",
+        evaluate(gate_data("success"), eval_now)["ci_ok"],
+        True,
+    )
+    case(
+        "ci not ok with Analyze (actions) failed",
+        evaluate(gate_data("failure"), eval_now)["ci_ok"],
+        False,
+    )
+    case(
+        "ci not ok with Analyze (actions) pending",
+        evaluate(gate_data(None), eval_now)["ci_ok"],
+        False,
+    )
+
+    refused = [
+        {
+            "user": "iap",
+            "created": "2026-12-19T02:00:00Z",
+            "updated": "2026-12-19T02:00:00Z",
+            "body": "@coderabbitai review",
+        },
+        {
+            "user": CODERABBIT_LOGIN,
+            "created": "2026-12-19T02:00:10Z",
+            "updated": "2026-12-19T02:00:10Z",
+            "body": "**Next included review available in 30 minutes.**",
+        },
+    ]
+    case(
+        "refused request retried after reset",
+        evaluate(gate_data("success", comments=refused), eval_now)["action"],
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "refused request waits before reset",
+        evaluate(
+            gate_data("success", comments=refused),
+            datetime(2026, 12, 19, 2, 10, tzinfo=timezone.utc),
+        )["action"],
+        "WAIT_UNTIL 2026-12-19T02:32:10Z",
+    )
+    case(
+        "second trigger on the head blocks another",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    *refused,
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:35:00Z",
+                        "updated": "2026-12-19T02:35:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                ],
+            ),
+            eval_now,
+        )["action"],
         "WAIT_CODERABBIT",
     )
     for f in failures:
