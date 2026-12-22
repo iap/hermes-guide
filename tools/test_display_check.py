@@ -282,6 +282,27 @@ def main(argv: list[str]) -> int:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()
 
+        # 2e7b. A merge that cycles back to an enclosing anchor cannot be
+        # counted soundly: it is refused rather than cached as a partial count.
+        cycle_home = Path(td) / "cycle-home"
+        (cycle_home / "skins").mkdir(parents=True)
+        (cycle_home / "config.yaml").write_text(
+            "display:\n  skin: default\nm: &m\n  ? {<<: [*m, *m]}\n  : 1\n",
+            encoding="utf-8",
+        )
+        try:
+            checks._store().clear()
+            checks._hermes_config_path = lambda: str(cycle_home / "config.yaml")
+            checks._display_home = lambda: str(cycle_home)
+            checks._display_config = orig_display_config
+            r = checks.check_display()
+            expect("merge cycle config", r, "unknown", "CONFIG_UNREADABLE")
+            r = checks.check_config_parses()
+            expect("merge cycle config check", r, "unknown", "CONFIG_UNREADABLE")
+        finally:
+            checks._hermes_config_path = orig_cfg_path
+            checks._store().clear()
+
         # 2e8. A UTF-16 config.yaml is unreadable: Hermes opens it as UTF-8.
         utf16_home = Path(td) / "utf16-home"
         (utf16_home / "skins").mkdir(parents=True)
@@ -493,6 +514,13 @@ def main(argv: list[str]) -> int:
             key_bomb.append(f"&k{i} {{<<: [*k{i-1}, *k{i-1}]}}: 1")
         (skins / "key-bomb.yaml").write_text("\n".join(key_bomb) + "\n", encoding="utf-8")
         expect("merge ladder key", run({"display": {"skin": "key-bomb"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
+
+        # 3h3. A merge that cycles back to an enclosing anchor is refused, not
+        # cached as a partial count.
+        (skins / "cycle.yaml").write_text(
+            "name: key-cycle\nm: &m\n  ? {<<: [*m, *m]}\n  : 1\n", encoding="utf-8"
+        )
+        expect("merge cycle skin", run({"display": {"skin": "cycle"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
 
         # 3i. A recursive anchor loads upstream; it must not be a crash.
         (skins / "cyclic.yaml").write_text(
