@@ -40,11 +40,12 @@ with file:line evidence, not implemented.
   miscited, or wrong for this repo. Cite the guard, test, or source that
   overrules it. Do not implement a fix just because a bot asked.
 - **Trigger etiquette.** At most one CodeRabbit trigger per (bot, head), posted
-  by a CODEOWNER. The request is `@coderabbitai review` (incremental); it may be
-  deferred on work-in-progress heads, but the head being merged needs a review
-  record. `full review` is not part of the normal flow. Do not post a second
-  trigger while one review is pending, and do not trigger again with no new
-  commits.
+  by a CODEOWNER, and only after Qodo and Greptile have both reviewed that head
+  with no review pending or open - never before the automatic reviewers. The
+  request is `@coderabbitai review` (incremental); it may be deferred on
+  work-in-progress heads, but the head being merged needs a review record.
+  `full review` is not part of the normal flow. Do not post a second trigger
+  while one review is pending, and do not trigger again with no new commits.
   A silent bot is "not heard", never "clean". Manual triggers are for silence
   only: Qodo auto-reviews, so post `/agentic_review` only when it has no review
   on the PR at all — never on a new head merely because the head changed (that
@@ -75,7 +76,7 @@ different surface, and each surface has a decoy.
 | Bot | Binding fact | Not evidence |
 |---|---|---|
 | Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
-| Greptile | the `Greptile Review` check-run on the head, the review's head sha, and the open-thread inventory | check `success` alone, a comment's mutable `commit_id` |
+| Greptile | the `Greptile Review` check-run on the head commit (read from `commits/<head>/check-runs`; its summary names the files reviewed and comments added) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit, a comment's mutable `commit_id` |
 | CodeRabbit | the check-run conclusion on the head and the summary's `up to` sha | a `skipped` check, a rate-limit notice, a `DISMISSED` row |
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
@@ -159,7 +160,7 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    | Qodo (auto-reviews) | wait — it reviews on its own | wait — never trigger over a pending review | do not trigger; triage findings or accept clean |
    | Greptile (auto-reviews) | wait — it reviews on its own; escalate if no check-run 15 min after the head boundary | wait | do not trigger; triage its threads |
    | `/agentic_review` | trigger ONLY if the PR-wide history shows Qodo has never reviewed (silent) AND no trigger is already pending | do not trigger | do not trigger — head already reviewed |
-   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo's findings are resolved and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
+   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo and Greptile are clean on this head and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
    | `@coderabbitai full review` | not part of the normal flow; a coverage gap escalates to the owner (a second request on one head is still spam) | do not trigger | do not trigger |
    | CodeRabbit check `skipped` | **No review.** An unqueued check with no trigger on this head is the normal first state (automatic reviews are off): request the one review. If a trigger was refused with a reset time, retry once at `reset_at` only if the head is unchanged. Otherwise record it and wait for a new head or escalate. `skipped` is never a clean verdict | do not trigger while a request is pending | do not trigger |
 
@@ -182,20 +183,35 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      CODEOWNER requests `@coderabbitai review` (incremental) for new changes,
      never `full review`, and proceeds when the CodeRabbit check completes clean
      on the current head.
+   - A notice is not a review either. A rate-limit reply, a billing/trial
+     notice (`Your Qodo trial ends soon`), and a `skipped` check all record *no
+     review*: classify them as waiting states, never as a verdict or a decline.
+     A `CHANGES_REQUESTED` review superseded by a later push is likewise not a
+     current verdict (see the head-binding table).
    - A trigger comment is not a review. Wait for that bot's own record on this
      head (CodeRabbit: its review row plus a `CodeRabbit` check-run with
      conclusion `success`; Qodo: a review row or summary comment from its
-     login). A `skipped` check is a rate limit or a refusal, not a review:
-     record it, do not re-trigger on the same head, and escalate or wait for a
-     new head. Poll with the step-2 commands; do not re-post to "check"
-     whether it ran.
+     login).
+   - A `skipped` check is not a review, and its meaning depends on the trigger
+     history. With automatic reviews off and no trigger on this head, it is the
+     normal unqueued state: once Qodo and Greptile are clean on the head,
+     request the one review (the trigger table below). After a trigger, it can
+     be a rate limit or a refusal: classify from the reset reply, record it,
+     and do not re-post while a review is pending or after it was served. A
+     refused request (rate-limit reply with a reset time) gets at most one
+     retry at `reset_at`, only while the head is unchanged - see "Rate limits:
+     retry timing" - never a second retry on the same head; otherwise wait for
+     a new head or escalate. `next_action` withholds `TRIGGER_CODERABBIT_ONCE`
+     while Qodo or Greptile is not clean on the head and allows that one retry
+     only after the reset. Poll with the step-2 commands; do not re-post to
+     "check" whether it ran.
    - A silent bot is "not heard," never "clean," and never a reason to
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
      malformed command, bot down); (b) check-run `success` but no review row -
-     record mismatch; (c) check-run `skipped`/`neutral` - rate limit or
-     refusal; (d) nothing at all - wait one polling window (default 15
-     minutes) first. Only (a)-(c) escalate; (d) waits.
+     record mismatch; (c) check-run `skipped`/`neutral` - not queued (auto
+     review off), rate limit, or refusal; (d) nothing at all - wait one polling
+     window (default 15 minutes) first. Only (a)-(c) escalate; (d) waits.
 
 ## Follow-up review rounds
 
@@ -211,11 +227,13 @@ All of these hold. The trigger gate is necessary, not sufficient:
 
 1. No commit on the head for 10 minutes, or the round is explicitly closed in
    the ledger.
-2. CI finished, with the required contexts (`gate`, `CodeQL`) successful. A
+2. CI finished, with the required contexts (`gate`, `Analyze (actions)`)
+   successful. A
    review of a red head reviews code that will change.
-3. The branch is not behind `master`. Merge or rebase **before** the round,
+3. The branch is not behind `master`. Merge the base **before** the round,
    never after: a merge commit invalidates the review and costs the next
-   credit.
+   credit. Never rebase while `required_signatures` is enforced - a rebase
+   rewrites the signed commits.
 4. Every finding of the previous round has a disposition (thread reply with a
    fix sha or a reasoned decline). The next pass re-reports anything left
    undispositioned.
@@ -261,6 +279,11 @@ minutes". The window rolls, so N changes per attempt.
    `no-response`: record it and stop. Observed: reply in 10 s, review 6-8 min
    after trigger; some triggers produced no record at all.
 5. A second limit reply replaces `reset_at`; keep the earlier row.
+6. A retry can be refused again: the observed allowance here is roughly one
+   CodeRabbit review per hour, shared by every open PR. Probe with
+   `@coderabbitai rate limit` (a chat command, not a review trigger) while
+   waiting instead of re-posting early, and keep at most the single guarded
+   retry of step 3 queued for the window.
 
 ### Review ledger
 
@@ -323,6 +346,12 @@ rule keeps CodeRabbit as the per-head gate while Qodo and Greptile auto-review
 each head (manual `/agentic_review` only when Qodo has never reviewed the PR).
 Mention `@coderabbitai` for follow-up chat. See the
 [command reference](https://docs.coderabbit.ai/reference/review-commands).
+
+With `reviews.request_changes_workflow: false`, CodeRabbit submits its review
+as a comment instead of a request-changes block,
+so `reviewDecision` can stay empty even when it has findings. Unresolved
+threads still gate the merge through `required_review_thread_resolution` -
+read the review's threads and summary, not the PR's review decision.
 
 A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
@@ -428,10 +457,10 @@ with the verification line (tests, gates, mypy/CI as applicable):
 
 ## Branch protection
 
-`master` is gated by a **ruleset** named `Master` (target `branch`, condition
+`master` is gated by a **ruleset** named `Default` (target `branch`, condition
 `refs/heads/master`), not by the older branch-protection API. Two required
-status-check contexts gate every merge: **`CodeQL`** and **`gate`** — and they
-are satisfied by *different* reporters, which is the trap this section exists to
+status-check contexts gate every merge: **`gate`** and **`Analyze (actions)`**
+— and they are satisfied by *different* reporters, which is the trap this section exists to
 name. The rest of the ruleset is policy, not checks. Inspect it with:
 
 ```bash
@@ -444,8 +473,10 @@ gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
   ruleset's `required_status_checks` entry named `gate` is satisfied only by a
   commit status carrying that context; a GitHub Actions check run of the same
   name does **not** satisfy it (#292, proven by bisecting the live ruleset on
-  #291). `CodeQL` is the opposite: it reports from the `github-advanced-security`
-  app and satisfies its entry as a check run. `ci.yml` therefore does both for
+  #291). `Analyze (actions)` is the opposite: a check run reported by the
+  GitHub Actions app (integration 15368). `CodeQL` is a third thing - the
+  `github-advanced-security` check run is not a required context; the ruleset's
+  `code_scanning` rule enforces CodeQL separately. `ci.yml` therefore does both for
   the gate — the `gate` job (a check run, what a human reads) collapses the whole
   reusable workflow, every matrix leg plus the `legacy-mac` tier, into one
   verdict, and a publish step posts `context=gate` as a commit status, which is
@@ -478,9 +509,9 @@ gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
   requirement before blaming a thread — and never clear a block by resolving a
   thread nobody answered; reply with evidence and wait for the bot's
   accept/decline. Never manually resolve it.
-- **The maintainer holds a scoped bypass.** A single `User` bypass actor with
-  `bypass_mode: pull_request` lets the maintainer merge a PR past an unresolved
-  thread. It is pull-request-scoped on purpose: it does not open a path around
+- **The maintainer holds a scoped bypass.** A single repository-role bypass
+  actor with `bypass_mode: pull_request` lets the maintainer merge a PR past an
+  unresolved thread. It is pull-request-scoped on purpose: it does not open a path around
   `required_signatures` or `non_fast_forward` for a direct push to `master`. It
   is a stuck-thread escape hatch, not a way past triage — resolve or decline the
   thread with evidence first, as the pre-merge cross-check requires.
@@ -488,10 +519,10 @@ gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
   the run object alone does not prove it.** An unassociated duplicate carries
   `pull_requests: []`, `run_attempt: 1` and no check-run annotation. That is a
   signature, not evidence that the commit never reported: this repo requires
-  the `CodeQL` check run and the `gate` commit status, and both exist per SHA.
-  Confirm them before treating the failure as cosmetic —
+  the `Analyze (actions)` check run and the `gate` commit status, and both exist
+  per SHA. Confirm them before treating the failure as cosmetic —
   `gh api repos/iap/hermes-guide/commits/<sha>/status` must show `gate:
-  success`, and `.../check-runs` must show `CodeQL: success`. Observed
+  success`, and `.../check-runs` must show `Analyze (actions): success`. Observed
   2026-10-22 on `CI`, `validate-claim` and `label-pr-metadata`: empty
   `pull_requests`, while the same SHA carried both required records from the
   real runs. If either record is missing, the duplicate is unexplained — do not
@@ -628,8 +659,8 @@ merge decision time, on the current head:
    audit trail. A follow-up issue is the right home for a defect in already
    merged code, never for unmerged code.
 4. **Verdict.** Report: checks (all pass, none pending), threads
-   (N unresolved, classified), CodeRabbit (clean on this head
-   exception), Qodo (verdict on this head or not heard), Greptile (verdict on
+   (N unresolved, classified), CodeRabbit (clean on this head, or the recorded
+   authorization), Qodo (verdict on this head or not heard), Greptile (verdict on
    this head or not heard), `mergeStateStatus`, and the authorization. If
    any element is missing, the verdict is "blocked" — name the element, do
    not average past it.

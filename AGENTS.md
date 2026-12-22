@@ -35,7 +35,7 @@ Hermes source and is not a fork of `hermes-agent`.
 ## What ships
 
 <!-- BEGIN GENERATED: inventory -->
-- **Plugin** — `plugin.yaml` + `__init__.py` / `checks.py` / `constants.py`. Registers `/hermes-doctor` and `hermes guide` (thirteen read-only health checks: config, context, mcp, skills, commands, hooks, plugins, memories, sessions, storage, dashboard, update, gateway).
+- **Plugin** — `plugin.yaml` + `__init__.py` / `checks.py` / `constants.py`. Registers `/hermes-doctor` and `hermes guide` (fourteen read-only health checks: config, context, mcp, skills, commands, hooks, plugins, memories, sessions, storage, dashboard, update, gateway, display).
 - **Skills** — `thirty-two` `skills/<name>/SKILL.md` files: one install guide (`installing-hermes`), one configuration map (`hermes-configuration-guide`), twenty-eight `diagnosing-*` playbooks, two other skills (`hermes-post-update`, `plugin-authoring`). They install separately, through the skills tap.
 <!-- END GENERATED: inventory -->
 
@@ -97,7 +97,7 @@ CI adds `tools/test_*.py`, citation integrity, install-scan parity, mypy, and ba
 | `hermes guide --json` is one stdout document; no update notice; `/hermes-doctor` stays text | [deep-ops.md](docs/agent/deep-ops.md#the-hermes-guide---json-document-phase-4-contract) |
 | Hooks default to in-process `check_hooks_readonly()` (executes nothing); `--deep` runs `hermes hooks doctor`, which executes approved hooks once; `--fast` wins when both are given | [deep-ops.md](docs/agent/deep-ops.md#read-only-always) |
 | Review threads: enumerate `reviewThreads`, reply with evidence, then let the bot resolve (never resolve one yourself); `isOutdated` is not a fix | [review-ops.md](docs/agent/review-ops.md#reviewer-bot-threads) |
-| Reviewer order: Qodo and Greptile auto-review (never re-triggered per head); CodeRabbit on request by a CODEOWNER — `@coderabbitai review` (incremental), optional on WIP heads but required on the head being merged, then per head until clean | [review-ops.md](docs/agent/review-ops.md#review-sequence) |
+| Reviewer order: Qodo and Greptile auto-review (never re-triggered per head); CodeRabbit on request by a CODEOWNER once they are clean — `@coderabbitai review` (incremental), one trigger per head, optional on WIP heads but required on the head being merged; a skipped check is not a review | [review-ops.md](docs/agent/review-ops.md#review-sequence) |
 | Tone / no emoji / no filler | [CONTRIBUTING.md#tone](CONTRIBUTING.md#tone), `check_doc_style.py` |
 
 Never `git add -A`. Stage named paths. Platform facts: three claim tiers
