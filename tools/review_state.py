@@ -294,6 +294,11 @@ def next_action(states: list[dict], cr_trigger: bool) -> str:
         # Qodo re-reviews every head automatically; a stale record is a wait,
         # never a reason to post /agentic_review.
         return "WAIT_QODO"
+    if by["greptile"]["state"] != "clean":
+        # Greptile auto-reviews every head too: not heard, or a blocking
+        # findings verdict with no open thread, withholds the CodeRabbit
+        # trigger until Greptile is clean on the head.
+        return "WAIT_GREPTILE"
     cr = by["coderabbit"]
     if cr["state"] == "clean":
         return "MERGE_IF_AUTHORIZED"
@@ -642,6 +647,33 @@ def _selftest() -> int:
         "stale qodo waits",
         next_action(states("stale", "clean", "not-heard"), False),
         "WAIT_QODO",
+    )
+    case(
+        "coderabbit waits for greptile",
+        next_action(states("clean", "not-heard", "not-heard"), False),
+        "WAIT_GREPTILE",
+    )
+    case(
+        "blocking greptile verdict without open thread waits",
+        next_action(states("clean", "findings", "not-heard"), False),
+        "WAIT_GREPTILE",
+    )
+    case(
+        "open greptile findings triaged first",
+        next_action(
+            [
+                {"bot": "qodo", "state": "clean", "open": 0},
+                {"bot": "greptile", "state": "findings", "open": 1},
+                {"bot": "coderabbit", "state": "not-heard", "open": 0, "reset": None},
+            ],
+            False,
+        ),
+        "TRIAGE_AUTO_FINDINGS",
+    )
+    case(
+        "coderabbit triggers once automatic reviewers are clean",
+        next_action(states("clean", "clean", "not-heard"), False),
+        "TRIGGER_CODERABBIT_ONCE",
     )
     case(
         "coderabbit trigger on head blocks",

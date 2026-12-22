@@ -160,7 +160,7 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    | Qodo (auto-reviews) | wait — it reviews on its own | wait — never trigger over a pending review | do not trigger; triage findings or accept clean |
    | Greptile (auto-reviews) | wait — it reviews on its own; escalate if no check-run 15 min after the head boundary | wait | do not trigger; triage its threads |
    | `/agentic_review` | trigger ONLY if the PR-wide history shows Qodo has never reviewed (silent) AND no trigger is already pending | do not trigger | do not trigger — head already reviewed |
-   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo's findings are resolved and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
+   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo and Greptile are clean on this head and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
    | `@coderabbitai full review` | not part of the normal flow; a coverage gap escalates to the owner (a second request on one head is still spam) | do not trigger | do not trigger |
    | CodeRabbit check `skipped` | **No review.** An unqueued check with no trigger on this head is the normal first state (automatic reviews are off): request the one review. If a trigger was refused with a reset time, retry once at `reset_at` only if the head is unchanged. Otherwise record it and wait for a new head or escalate. `skipped` is never a clean verdict | do not trigger while a request is pending | do not trigger |
 
@@ -191,11 +191,16 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    - A trigger comment is not a review. Wait for that bot's own record on this
      head (CodeRabbit: its review row plus a `CodeRabbit` check-run with
      conclusion `success`; Qodo: a review row or summary comment from its
-     login). A `skipped` check is not a review: with automatic reviews off it is
-     the normal unqueued state, and it can also be a rate limit or a refusal -
-     classify from the trigger history and any reset reply, then record it, do
-     not re-trigger on the same head, and escalate or wait for a new head. Poll
-     with the step-2 commands; do not re-post to "check" whether it ran.
+     login).
+   - A `skipped` check is not a review, and its meaning depends on the trigger
+     history. With automatic reviews off and no trigger on this head, it is the
+     normal unqueued state: once Qodo and Greptile are clean on the head,
+     request the one review (the trigger table below). After a trigger, it can
+     be a rate limit or a refusal: classify from the reset reply, then record
+     it, do not re-trigger on the same head, and escalate or wait for a new
+     head. `next_action` withholds `TRIGGER_CODERABBIT_ONCE` while Qodo or
+     Greptile is not clean on the head. Poll with the step-2 commands; do not
+     re-post to "check" whether it ran.
    - A silent bot is "not heard," never "clean," and never a reason to
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
