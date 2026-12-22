@@ -282,12 +282,14 @@ def main(argv: list[str]) -> int:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()
 
-        # 2e7b. A merge that cycles back to an enclosing anchor cannot be
-        # counted soundly: it is refused rather than cached as a partial count.
+        # 2e7b. A merge that re-enters a mapping while its own merges are
+        # being flattened has no finite count: it is refused (PyYAML 6.0.3
+        # duplicates the node exponentially). A child merging its parent is
+        # finite and must still parse.
         cycle_home = Path(td) / "cycle-home"
         (cycle_home / "skins").mkdir(parents=True)
         (cycle_home / "config.yaml").write_text(
-            "display:\n  skin: default\nm: &m\n  ? {<<: [*m, *m]}\n  : 1\n",
+            "display:\n  skin: default\na: &a {x: 1, <<: [*a, *a]}\n",
             encoding="utf-8",
         )
         try:
@@ -299,6 +301,17 @@ def main(argv: list[str]) -> int:
             expect("merge cycle config", r, "unknown", "CONFIG_UNREADABLE")
             r = checks.check_config_parses()
             expect("merge cycle config check", r, "unknown", "CONFIG_UNREADABLE")
+
+            (cycle_home / "config.yaml").write_text(
+                "display:\n  skin: default\nextra: &p {child: {<<: *p}}\n",
+                encoding="utf-8",
+            )
+            checks._store().clear()
+            checks._hermes_config_path = lambda: str(cycle_home / "config.yaml")
+            checks._display_home = lambda: str(cycle_home)
+            checks._display_config = orig_display_config
+            r = checks.check_display()
+            expect("parent-child merge config", r, "healthy")
         finally:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()
@@ -515,12 +528,21 @@ def main(argv: list[str]) -> int:
         (skins / "key-bomb.yaml").write_text("\n".join(key_bomb) + "\n", encoding="utf-8")
         expect("merge ladder key", run({"display": {"skin": "key-bomb"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
 
-        # 3h3. A merge that cycles back to an enclosing anchor is refused, not
-        # cached as a partial count.
+        # 3h3. A merge that re-enters a mapping while its own merges are being
+        # flattened is refused, not cached as a partial count; a child merging
+        # its parent is finite and stays healthy.
         (skins / "cycle.yaml").write_text(
-            "name: key-cycle\nm: &m\n  ? {<<: [*m, *m]}\n  : 1\n", encoding="utf-8"
+            "name: self-merge\ncolors:\n  ui_accent: '#61AFEF'\n"
+            "a: &a {x: 1, <<: [*a, *a]}\n",
+            encoding="utf-8",
         )
         expect("merge cycle skin", run({"display": {"skin": "cycle"}}), "unknown", "DISPLAY_SKIN_UNVERIFIED")
+        (skins / "parent-merge.yaml").write_text(
+            "name: parent-merge\ncolors:\n  ui_accent: '#61AFEF'\n"
+            "extra: &p {child: {<<: *p}}\n",
+            encoding="utf-8",
+        )
+        expect("parent-child merge skin", run({"display": {"skin": "parent-merge"}}), "healthy")
 
         # 3i. A recursive anchor loads upstream; it must not be a crash.
         (skins / "cyclic.yaml").write_text(

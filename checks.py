@@ -4692,7 +4692,7 @@ def _walk_skin_keys(node, loader, problems, visited=None):
 _SKIN_MAX_PAIRS = 100_000
 
 
-def _flattened_pairs(node, sizes, budget, active=None, via_merge=False):
+def _flattened_pairs(node, sizes, budget, active=None, flattening=None):
     """Pairs a mapping holds after PyYAML's merge expansion, memoized.
 
     flatten_mapping copies each merged anchor's pairs into the target, so a
@@ -4700,45 +4700,62 @@ def _flattened_pairs(node, sizes, budget, active=None, via_merge=False):
     node and do not multiply, and a recursive alias contributes 0 (the loader
     constructs it once).
 
-    A cycle reached through a merge is different: flatten_mapping follows it
-    into the node's own pairs, so no finite count is sound; the budget is
-    marked exceeded instead of caching an incomplete count.
+    PyYAML flattens a mapping before it constructs its children, so a child
+    that merges its parent is finite: the parent's total is memoized before the
+    values are walked. A merge that re-enters a mapping whose flattening is
+    still in progress (a self-merge) has no finite count and marks the budget
+    exceeded instead.
     """
     if active is None:
         active = set()
+    if flattening is None:
+        flattening = set()
     if id(node) in sizes:
         return sizes[id(node)]
     if id(node) in active:
-        if via_merge:
-            budget[0] = budget[1] = _CONFIG_MAX_PAIRS + 1
+        if id(node) in flattening:
+            budget[0] = budget[1] = max(_CONFIG_MAX_PAIRS, _SKIN_MAX_PAIRS) + 1
         return 0
     active.add(id(node))
     try:
         if isinstance(node, yaml.MappingNode):
-            own = 0
             merged = 0
-            for key_node, value_node in node.value:
-                if key_node.tag == "tag:yaml.org,2002:merge":
-                    merged += _flattened_pairs(value_node, sizes, budget, active, True)
-                else:
-                    own += 1
-                    # A complex key is constructed before PyYAML rejects it as
-                    # unhashable, so its subtree counts against the budget too.
-                    _flattened_pairs(key_node, sizes, budget, active)
-                _flattened_pairs(value_node, sizes, budget, active)
+            flattening.add(id(node))
+            try:
+                for key_node, value_node in node.value:
+                    if key_node.tag == "tag:yaml.org,2002:merge":
+                        merged += _flattened_pairs(
+                            value_node, sizes, budget, active, flattening
+                        )
+            finally:
+                flattening.discard(id(node))
+            own = sum(
+                1 for key_node, _ in node.value
+                if key_node.tag != "tag:yaml.org,2002:merge"
+            )
             total = own + merged
             budget[0] = max(budget[0], total)
             budget[1] += total
+            # Final before the children are walked: PyYAML flattens this
+            # mapping before it constructs anything inside it.
+            sizes[id(node)] = total
+            for key_node, value_node in node.value:
+                if key_node.tag != "tag:yaml.org,2002:merge":
+                    # A complex key is constructed before PyYAML rejects it as
+                    # unhashable, so its subtree counts against the budget too.
+                    _flattened_pairs(key_node, sizes, budget, active, flattening)
+                _flattened_pairs(value_node, sizes, budget, active, flattening)
         elif isinstance(node, yaml.SequenceNode):
             total = sum(
-                _flattened_pairs(child, sizes, budget, active, via_merge)
+                _flattened_pairs(child, sizes, budget, active, flattening)
                 for child in node.value
             )
+            sizes[id(node)] = total
         else:
             total = 1
+            sizes[id(node)] = total
     finally:
         active.discard(id(node))
-    sizes[id(node)] = total
     return total
 
 
