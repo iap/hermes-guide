@@ -393,7 +393,10 @@ def qodo_state(data: dict) -> dict:
     comments = [c for c in data["comments"] if _login(c["user"]) == QODO_LOGIN]
     if not comments:
         return {"bot": "qodo", "state": "not-heard", "bound": None, "open": 0}
-    latest = max(comments, key=lambda c: c["updated"])
+    # Qodo also posts quote replies to our comments from the same login; the
+    # review summary is the latest comment that names the reviewed head.
+    reviewed = [c for c in comments if QODO_HEAD_RE.search(c["body"] or "")]
+    latest = max(reviewed or comments, key=lambda c: c["updated"])
     heads = QODO_HEAD_RE.findall(latest["body"] or "")
     bound = heads[-1] if heads else None
     open_titles: set[str] = set()
@@ -472,14 +475,16 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     # its coverage marker, else `up to <short sha>`. A later chat reply must not
     # hide it, so scan newest first for the newest match.
     up_to = None
-    up_to_updated = None
+    up_to_created = None
     for c in sorted(comments, key=lambda c: c["updated"], reverse=True):
         body = c["body"] or ""
         sources = CR_SOURCE_RE.findall(body)
         ups = CR_UP_TO_RE.findall(body)
         if sources or ups:
             up_to = sources[-1] if sources else ups[-1]
-            up_to_updated = c["updated"]
+            # The immutable creation time: an in-place edit must not refresh a
+            # stale summary past the head's check start.
+            up_to_created = c["created"]
             break
     # A later chat reply must not erase a rate-limit refusal: read the newest
     # rate-limit notice on its own, and measure its reset from the immutable
@@ -515,7 +520,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     # sha binds exactly; an abbreviated `up to` sha also has to postdate the
     # head's CodeRabbit check (or head commit), so an old summary that happens
     # to share a short prefix cannot clear a new head.
-    summary_updated = _ts(up_to_updated)
+    summary_created = _ts(up_to_created)
     evidence_time = (
         _ts(check.get("started")) if check else None
     ) or _ts(data.get("head_commit"))
@@ -525,9 +530,9 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         and (
             len(up_to or "") >= 40
             or (
-                summary_updated is not None
+                summary_created is not None
                 and evidence_time is not None
-                and summary_updated >= evidence_time
+                and summary_created >= evidence_time
             )
         )
     )
@@ -1471,6 +1476,30 @@ def _selftest() -> int:
             }
         )["bound"],
         "01234567",
+    )
+    case(
+        "qodo quote reply does not hide the review summary",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "Review updated until commit 0123456",
+                    },
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "> Disposition for the open finding: ...",
+                    },
+                ],
+                "threads": [],
+            }
+        ),
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
     )
 
     case(
