@@ -10,8 +10,9 @@ Before merging, all three facts must be true on the current head:
 - Qodo has a review verdict on the current head with no open findings.
 - Greptile has a review verdict on the current head with no open findings.
 - CodeRabbit has a **review record** on the current head with a clean verdict
-  (a review row, or a comment-only clean review: a head-bound `CodeRabbit`
-  check-run with conclusion `success` whose summary names the head).
+  (a review row, or a comment-only clean review: a `CodeRabbit` check-run on
+  the head with conclusion `success` plus a CodeRabbit issue summary comment
+  naming that head as `sourceCommitId` or `up to <sha>`).
 
 An unresolved thread from any reviewer bot blocks the merge through
 `required_review_thread_resolution`, whatever that bot's verdict says.
@@ -135,12 +136,13 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        gh api "repos/$REPO/pulls/<PR>/reviews?per_page=100" --paginate \
          --jq ".[] | select(.commit_id|startswith(\"$HEAD_SHA\")) | {user: .user.login, state, submitted_at}"
        gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" --paginate \
-         --jq ".check_runs[] | select(.name==\"CodeRabbit\") | {status, conclusion, completed_at}"
+         --jq ".check_runs[] | select(.name==\"CodeRabbit\") | {status, conclusion, started_at, completed_at}"
        # CodeRabbit summary comments: a comment-only clean review has no
-       # review row, and its summary names the reviewed head (sourceCommitId,
-       # or `up to <short sha>` on older summaries):
+       # review row, and its summary comment names the reviewed head via the
+       # full sourceCommitId marker or `up to <short sha>` (extracted from the
+       # full body; `created_at` is the immutable time the freshness rule uses):
        gh api "repos/$REPO/issues/<PR>/comments?per_page=100" --paginate \
-         --jq '.[] | select(.user.login=="coderabbitai[bot]") | {updated_at, body: .body[0:200]}'
+         --jq '.[] | select(.user.login=="coderabbitai[bot]") | {created_at, updated_at, sourceCommitId: ([.body | match("sourceCommitId[^0-9a-f]+(?<sha>[0-9a-f]{40})"; "g") | .captures[0].string] | last), up_to: ([.body | match("up to `?(?<sha>[0-9a-f]{4,40})`?"; "g") | .captures[0].string] | last)}' 
        # PR-wide history (never-reviewed decisions); body retained so a full
        # review (@coderabbitai full review) stays distinguishable from an
        # incremental (@coderabbitai review):
