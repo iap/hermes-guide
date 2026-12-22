@@ -390,7 +390,7 @@ and [path instructions](https://docs.coderabbit.ai/configuration/path-instructio
 Verify on a PR after the configuration is available to CodeRabbit:
 
 1. Post `@coderabbitai configuration` and check the source annotations: manual
-   reviews, manual incremental reviews, approvals on (risk-limited), web search
+   reviews, manual incremental reviews, approvals off (comment-only), web search
    on, and this file's path instructions. Investigate global overrides if they
    differ.
 2. Run `@coderabbitai review`; inspect reviewed commits, skipped files, and

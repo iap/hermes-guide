@@ -187,6 +187,14 @@ def ruleset_covers(detail: dict, ref: str, default_branch: str | None) -> bool:
     )
 
 
+def _uses_default_branch(details: list[dict]) -> bool:
+    for d in details:
+        cond = (d.get("conditions") or {}).get("ref_name") or {}
+        if any("~DEFAULT_BRANCH" in (cond.get(key) or []) for key in ("include", "exclude")):
+            return True
+    return False
+
+
 def fetch_ruleset(repo: str) -> dict:
     """Normalized live branch ruleset, read-only."""
     listed = json.loads(_gh(["api", f"repos/{repo}/rulesets"]))
@@ -200,11 +208,7 @@ def fetch_ruleset(repo: str) -> dict:
     # honoring include patterns, symbolic refs and exclusions.
     details = [json.loads(_gh(["api", f"repos/{repo}/rulesets/{r['id']}"])) for r in branch]
     default_branch = None
-    if any(
-        "~DEFAULT_BRANCH"
-        in (((d.get("conditions") or {}).get("ref_name") or {}).get("include") or [])
-        for d in details
-    ):
+    if _uses_default_branch(details):
         default_branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
     covering = [d for d in details if ruleset_covers(d, MASTER_REF, default_branch)]
     if not covering:
@@ -1009,6 +1013,20 @@ def _selftest() -> int:
             False,
         ),
         (
+            "~DEFAULT_BRANCH exclude drops master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["~DEFAULT_BRANCH"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
+        ),
+        (
             "excluded master is not covered",
             {
                 "conditions": {
@@ -1031,6 +1049,42 @@ def _selftest() -> int:
         ),
     ]:
         case(name, ruleset_covers(detail, ref, default), want)
+    case(
+        "~DEFAULT_BRANCH detection reads include and exclude",
+        (
+            _uses_default_branch(
+                [
+                    {
+                        "conditions": {
+                            "ref_name": {
+                                "include": ["refs/heads/master"],
+                                "exclude": ["~DEFAULT_BRANCH"],
+                            }
+                        }
+                    }
+                ]
+            ),
+            _uses_default_branch(
+                [
+                    {
+                        "conditions": {
+                            "ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}
+                        }
+                    }
+                ]
+            ),
+            _uses_default_branch(
+                [
+                    {
+                        "conditions": {
+                            "ref_name": {"include": ["refs/heads/master"], "exclude": []}
+                        }
+                    }
+                ]
+            ),
+        ),
+        (True, True, False),
+    )
     case(
         "qodo bound is normalized to the head prefix",
         qodo_state(
