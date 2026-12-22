@@ -388,6 +388,26 @@ def main(argv: list[str]) -> int:
                 checks._display_config = orig_display_config
                 r = checks.check_display()
                 expect(f"merge source child depth {depth}", r, expected)
+
+            # A DAG of merge sequences is walked once per node: 25 levels would
+            # otherwise be 2**25 visits before YAML rejects the merge.
+            seq_dag = ["b0: &s0 [1]"]
+            for i in range(1, 26):
+                seq_dag.append(f"b{i}: &s{i} [*s{i-1}, *s{i-1}]")
+            seq_dag.append("a: {<<: *s25}")
+            (cycle_home / "config.yaml").write_text(
+                "\n".join(seq_dag) + "\n", encoding="utf-8"
+            )
+            checks._store().clear()
+            checks._hermes_config_path = lambda: str(cycle_home / "config.yaml")
+            checks._display_home = lambda: str(cycle_home)
+            checks._display_config = orig_display_config
+            started = time.monotonic()
+            r = checks.check_display()
+            elapsed = time.monotonic() - started
+            expect("merge sequence dag config", r, "unknown", "CONFIG_UNREADABLE")
+            if elapsed > 5:
+                failures.append(f"merge sequence dag config: took {elapsed:.2f}s")
         finally:
             checks._hermes_config_path = orig_cfg_path
             checks._store().clear()

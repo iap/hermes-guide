@@ -4738,20 +4738,28 @@ def _merge_cycle(node, visiting, done):
 
 
 def _merge_pairs(node, sizes, budget, active, merge_done):
-    """Pairs a merge value contributes: a mapping or a sequence of mappings."""
+    """Pairs a merge value contributes: a mapping or a sequence of mappings.
+
+    Sequence totals are memoized in `sizes` too, so an alias DAG of merge
+    sequences is walked once per node.
+    """
     if isinstance(node, yaml.MappingNode):
         return _mapping_pairs(node, sizes, budget, active, merge_done)
     if isinstance(node, yaml.SequenceNode):
+        if id(node) in sizes:
+            return sizes[id(node)]
         if id(node) in active:
             return 0
         active.add(id(node))
         try:
-            return sum(
+            total = sum(
                 _merge_pairs(child, sizes, budget, active, merge_done)
                 for child in node.value
             )
         finally:
             active.discard(id(node))
+        sizes[id(node)] = total
+        return total
     return 0
 
 
