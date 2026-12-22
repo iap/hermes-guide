@@ -353,45 +353,17 @@ def _open_regular(path):
     return fd
 
 
-def _read_regular_bytes(path, limit=None):
-    """Bytes of a regular file, or None when it cannot be read as one.
-
-    With `limit`, at most `limit + 1` bytes are returned so the caller can
-    detect oversize.
-    """
-    fd = _open_regular(path)
-    if fd is None:
-        return None
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            return handle.read() if limit is None else handle.read(limit + 1)
-    except OSError:
-        return None
-
-
-def _read_regular_text(path):
-    """(text, byte_size) of a UTF-8 regular file, or (None, 0)."""
-    fd = _open_regular(path)
-    if fd is None:
-        return None, 0
-    try:
-        size = os.fstat(fd).st_size
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            return handle.read(), size
-    except (OSError, UnicodeDecodeError):
-        return None, 0
-
-
-def _parse_config_text(text):
-    """(mapping, refusal) for a YAML document.
+def _parse_config(stream):
+    """(mapping, refusal) for a YAML document given as text or a text stream.
 
     `refusal` names why the merge-expanded pair budget stopped the parse;
     malformed or non-mapping documents return (None, None). The budget is
     counted on the composed tree before any construction, so a merge ladder
-    cannot multiply the load.
+    cannot multiply the load. The document is parsed once: construction reuses
+    the composed node tree instead of loading the text again.
     """
     try:
-        root = yaml.compose(text)
+        root = yaml.compose(stream)
         if root is None:
             return None, None
         sizes: dict[int, int] = {}
@@ -399,8 +371,6 @@ def _parse_config_text(text):
         _flattened_pairs(root, sizes, budget)
         if budget[0] > _CONFIG_MAX_PAIRS or budget[1] > _CONFIG_MAX_PAIRS:
             return None, f"merge expansion exceeds {_CONFIG_MAX_PAIRS} pairs"
-        # Construct the composed tree: a second SafeLoader(text) would parse
-        # the document again and hold both node graphs at once.
         loader = yaml.SafeLoader("")
         try:
             loaded = loader.construct_document(root)
@@ -409,6 +379,43 @@ def _parse_config_text(text):
     except Exception:
         return None, None
     return (loaded if isinstance(loaded, dict) else None), None
+
+
+def _read_config_source(path, limit=None):
+    """(mapping, refusal, byte_size) for a regular config file.
+
+    Opens with O_NONBLOCK and requires a regular file, then streams the text
+    into PyYAML, so no separate decoded copy of the document is held. With
+    `limit`, a file whose UTF-8 size exceeds it is reported as (None, None,
+    size). The merge-expanded pair budget is checked before construction.
+    """
+    fd = _open_regular(path)
+    if fd is None:
+        return None, None, 0
+    try:
+        size = os.fstat(fd).st_size
+    except OSError:
+        os.close(fd)
+        return None, None, 0
+    try:
+        handle = os.fdopen(fd, "r", encoding="utf-8")
+    except OSError:
+        os.close(fd)
+        return None, None, size
+    try:
+        with handle:
+            if limit is not None and size > limit:
+                return None, None, size
+            if limit is not None:
+                text = handle.read(limit + 1)
+                if len(text.encode("utf-8")) > limit:
+                    return None, None, size
+                data, refusal = _parse_config(text)
+            else:
+                data, refusal = _parse_config(handle)
+    except (OSError, UnicodeDecodeError):
+        return None, None, size
+    return data, refusal, size
 
 
 def _read_config():
@@ -423,17 +430,12 @@ def _read_config():
         return None, None
     store = _store()
     if "config_data" not in store:
-        text, size = _read_regular_text(path)
+        data, refusal, size = _read_config_source(path)
         # Recorded so the display scope can apply its own byte cap to a config
         # that another check already parsed.
         store["config_bytes"] = size
-        if text is None:
-            store["config_data"] = None
-            store["config_refusal"] = None
-        else:
-            data, refusal = _parse_config_text(text)
-            store["config_data"] = data
-            store["config_refusal"] = refusal
+        store["config_data"] = data
+        store["config_refusal"] = refusal
     return path, store["config_data"]
 
 
@@ -1931,7 +1933,7 @@ def check_hooks_readonly():
             "detail": None,
         }
     config_path = os.path.join(home, constants.CONFIG_FILENAME)
-    if not os.path.isfile(config_path):
+    if not os.path.lexists(config_path):
         # Home is known, so a malformed allowlist is still resolvable: merge
         # it in rather than letting `unknown` hide a real `broken`.
         return _merge_allowlist_json({
@@ -1940,10 +1942,7 @@ def check_hooks_readonly():
             "reason": "config.yaml not found at library-derived home; hooks not inspected",
             "detail": None,
         }, "in-process hooks inspection", home)
-    config_text, _ = _read_regular_text(config_path)
-    data = None
-    if config_text is not None:
-        data, _ = _parse_config_text(config_text)
+    data, _, _ = _read_config_source(config_path)
     if data is None:
         return _merge_allowlist_json({
             "id": "HOOKS_CONFIG_UNREADABLE",
@@ -4580,8 +4579,9 @@ def check_dashboard():
             }
     if config_refused and not env_disabled:
         # The config-independent build checks above still ran, but the
-        # lazy-install policy cannot be inferred from defaults.
-        return {
+        # lazy-install policy cannot be inferred from defaults. A held
+        # engines result carries its own specific reason.
+        return pending_engines or {
             "id": "CONFIG_UNREADABLE",
             "status": "unknown",
             "reason": "cannot read config; lazy-install policy not verified",
@@ -4766,18 +4766,11 @@ def _display_config(home):
         return store["config_path"], store["config_data"]
     path = os.path.join(home, constants.CONFIG_FILENAME)
     # lexists, not isfile: a FIFO or directory named config.yaml must reach the
-    # regular-file check in _read_regular_bytes (CONFIG_UNREADABLE), not read
+    # regular-file check in _read_config_source (CONFIG_UNREADABLE), not read
     # as "not found".
     if not os.path.lexists(path):
         return None, None
-    raw = _read_regular_bytes(path, _CONFIG_MAX_BYTES)
-    if raw is None or len(raw) > _CONFIG_MAX_BYTES:
-        return path, None
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return path, None
-    data, _ = _parse_config_text(text)
+    data, _, _ = _read_config_source(path, _CONFIG_MAX_BYTES)
     return path, data
 
 

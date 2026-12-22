@@ -194,6 +194,15 @@ def test_check_dashboard_config_refusal_keeps_env_policy():
     assert result["id"] == "DASHBOARD_LAZY_INSTALL_DISABLED", result
 
 
+def test_check_dashboard_config_refusal_keeps_pending_engines():
+    """A refused config still reports a pending engines reason."""
+    home, _install, checkout = _paired_install(node_version="22.13.1")
+    _write_package_json(checkout, {"node": "22 - 24"})
+    result = _refused_config_run(home)
+    assert result["status"] == "unknown", result
+    assert result["id"] == "DASHBOARD_NODE_ENGINES_MISMATCH", result
+
+
 def test_check_dashboard_unknown_when_no_checkout():
     """No hermes-agent checkout anywhere under $HERMES_HOME -> unknown."""
     td = tempfile.mkdtemp()
