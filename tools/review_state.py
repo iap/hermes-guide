@@ -389,16 +389,25 @@ def _latest_check(checks: list[dict], name: str) -> dict | None:
     return max(runs, key=lambda c: (c.get("id") or 0, c.get("started") or "")) if runs else None
 
 
+def _qodo_head(body: str | None) -> str | None:
+    """Head named by a Qodo review summary, ignoring quoted (`>`) lines."""
+    own = "\n".join(
+        line for line in (body or "").splitlines() if not line.lstrip().startswith(">")
+    )
+    heads = QODO_HEAD_RE.findall(own)
+    return heads[-1] if heads else None
+
+
 def qodo_state(data: dict) -> dict:
     comments = [c for c in data["comments"] if _login(c["user"]) == QODO_LOGIN]
     if not comments:
         return {"bot": "qodo", "state": "not-heard", "bound": None, "open": 0}
     # Qodo also posts quote replies to our comments from the same login; the
-    # review summary is the latest comment that names the reviewed head.
-    reviewed = [c for c in comments if QODO_HEAD_RE.search(c["body"] or "")]
-    latest = max(reviewed or comments, key=lambda c: c["updated"])
-    heads = QODO_HEAD_RE.findall(latest["body"] or "")
-    bound = heads[-1] if heads else None
+    # review summary is a comment whose own (unquoted) text names the reviewed
+    # head.
+    reviewed = [c for c in comments if _qodo_head(c["body"])]
+    latest = max(reviewed or comments, key=lambda c: (c["created"], c["updated"]))
+    bound = _qodo_head(latest["body"])
     open_titles: set[str] = set()
     for block in re.split(r"(?=<summary>)", latest["body"] or ""):
         title = re.match(r"<summary>\s*\d+\.\s+(.*?)(?:</summary>|$)", block)
@@ -1476,6 +1485,30 @@ def _selftest() -> int:
             }
         )["bound"],
         "01234567",
+    )
+    case(
+        "qodo quoted marker does not hide the review summary",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "Review updated until commit 0123456",
+                    },
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "> Review updated until commit ffffffff\n\nreply text",
+                    },
+                ],
+                "threads": [],
+            }
+        ),
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
     )
     case(
         "qodo quote reply does not hide the review summary",
