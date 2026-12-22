@@ -128,7 +128,7 @@ def fetch(pr: int, repo: str) -> dict:
         ),
         "checks": _json_lines(
             f"{base}/commits/{head}/check-runs",
-            ".check_runs[] | {name, app: .app.slug, status, conclusion,"
+            ".check_runs[] | {id, name, app: .app.slug, status, conclusion,"
             " started: .started_at, completed: .completed_at, summary: .output.summary}",
         ),
         "statuses": _json_lines(
@@ -162,8 +162,11 @@ def _head_bound(bound: str | None, head: str) -> bool:
 
 
 def _latest_check(checks: list[dict], name: str) -> dict | None:
-    runs = [c for c in checks if c["name"] == name and c.get("started")]
-    return max(runs, key=lambda c: c["started"]) if runs else None
+    # Keep queued runs (started_at is null until they begin) so a newer queued
+    # rerun supersedes an older success on the same head; run ids increase with
+    # creation, so they order runs even when started is missing.
+    runs = [c for c in checks if c["name"] == name]
+    return max(runs, key=lambda c: (c.get("id") or 0, c.get("started") or "")) if runs else None
 
 
 def qodo_state(data: dict) -> dict:
@@ -236,18 +239,26 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
     latest = max(comments, key=lambda c: c["updated"]) if comments else None
     up_to = None
-    reset = None
     if latest:
         ups = CR_UP_TO_RE.findall(latest["body"] or "")
         up_to = ups[-1] if ups else None
-        rate = RATE_RE.search(latest["body"] or "")
-        if rate:
-            amount = int(rate.group(1))
-            unit = rate.group(2).lower()
-            stamp = datetime.fromisoformat(latest["updated"].replace("Z", "+00:00"))
-            reset = stamp + timedelta(
-                minutes=amount, seconds=120
-            ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
+    # A later chat reply must not erase a rate-limit refusal: read the newest
+    # rate-limit notice on its own, and measure its reset from the immutable
+    # created time (an edit must not move the retry time).
+    reset = None
+    refused_at = None
+    for c in sorted(comments, key=lambda c: c["created"], reverse=True):
+        rate = RATE_RE.search(c["body"] or "")
+        if not rate:
+            continue
+        amount = int(rate.group(1))
+        unit = rate.group(2).lower()
+        stamp = datetime.fromisoformat(c["created"].replace("Z", "+00:00"))
+        refused_at = stamp.isoformat().replace("+00:00", "Z")
+        reset = stamp + timedelta(
+            minutes=amount, seconds=120
+        ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
+        break
     check_ok = bool(
         check
         and check["conclusion"] == "success"
@@ -280,6 +291,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         "bound": _short(on_head[-1]["commit"]) if on_head else up_to,
         "open": len(open_threads),
         "reset": reset.isoformat().replace("+00:00", "Z") if reset else None,
+        "refused_at": refused_at,
     }
 
 
@@ -342,13 +354,11 @@ def evaluate(data: dict, now: datetime) -> dict:
     analyze = _latest_check(data["checks"], "Analyze (actions)")
     ci_ok = gate_ok and bool(analyze and analyze["conclusion"] == "success")
     cr_state = next(s for s in states if s["bot"] == "coderabbit")
-    cr_comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
-    latest_cr = max(cr_comments, key=lambda c: c["updated"]) if cr_comments else None
+    refused_at = cr_state.get("refused_at")
     cr_retry = bool(
         len(cr_triggers) == 1
-        and cr_state.get("reset")
-        and latest_cr is not None
-        and (_ts(latest_cr["updated"]) or now) >= (_ts(cr_triggers[0]["created"]) or now)
+        and refused_at
+        and (_ts(refused_at) or now) >= (_ts(cr_triggers[0]["created"]) or now)
     )
     action = next_action(states, cr_trigger, cr_retry)
     blockers: list[str] = []
@@ -417,7 +427,7 @@ def _selftest() -> int:
             "comments": [
                 {
                     "user": CODERABBIT_LOGIN,
-                    "created": "2026-12-19T01:00:00Z",
+                    "created": "2026-12-19T01:31:25Z",
                     "updated": "2026-12-19T01:31:25Z",
                     "body": "**Next included review available in 45 minutes.**",
                 }
@@ -436,7 +446,7 @@ def _selftest() -> int:
             "comments": [
                 {
                     "user": CODERABBIT_LOGIN,
-                    "created": "2026-12-19T01:00:00Z",
+                    "created": "2026-12-19T01:31:25Z",
                     "updated": "2026-12-19T01:31:25Z",
                     "body": "**Next included review available in 45 minutes.**",
                 }
@@ -734,7 +744,7 @@ def _selftest() -> int:
         "WAIT_CODERABBIT",
     )
 
-    def gate_data(analyze, comments=None, code_check="skipped"):
+    def gate_data(analyze, comments=None, code_check="skipped", head_commit="2026-12-18T23:00:00Z"):
         qodo_clean = [
             {
                 "user": QODO_LOGIN,
@@ -775,7 +785,7 @@ def _selftest() -> int:
             ],
             "merge_state": "CLEAN",
             "threads": [],
-            "head_commit": "2026-12-18T23:00:00Z",
+            "head_commit": head_commit,
         }
 
     eval_now = datetime(2026, 12, 19, 2, 40, tzinfo=timezone.utc)
@@ -821,6 +831,104 @@ def _selftest() -> int:
             datetime(2026, 12, 19, 2, 10, tzinfo=timezone.utc),
         )["action"],
         "WAIT_UNTIL 2026-12-19T02:32:10Z",
+    )
+    case(
+        "chat reply after refusal keeps the retry",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    *refused,
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:05:00Z",
+                        "updated": "2026-12-19T02:05:00Z",
+                        "body": "Here is how the trigger gate works: ...",
+                    },
+                ],
+            ),
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "edited older refusal does not authorize the current trigger",
+        evaluate(
+            gate_data(
+                "success",
+                head_commit="2026-12-19T01:00:00Z",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T00:00:00Z",
+                        "updated": "2026-12-19T00:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T00:00:10Z",
+                        "updated": "2026-12-19T02:00:20Z",
+                        "body": "**Next included review available in 30 minutes.**",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                ],
+            ),
+            eval_now,
+        )["action"],
+        "WAIT_CODERABBIT",
+    )
+    latest_queued = _latest_check(
+        [
+            {
+                "id": 1,
+                "name": "Analyze (actions)",
+                "status": "completed",
+                "conclusion": "success",
+                "started": "2026-12-19T01:00:00Z",
+            },
+            {
+                "id": 2,
+                "name": "Analyze (actions)",
+                "status": "queued",
+                "conclusion": None,
+                "started": None,
+            },
+        ],
+        "Analyze (actions)",
+    )
+    case("latest check prefers the newer queued run", (latest_queued or {}).get("id"), 2)
+    case(
+        "queued rerun supersedes an older success",
+        evaluate(
+            {
+                **gate_data("success"),
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "Analyze (actions)",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    },
+                    {
+                        "id": 2,
+                        "name": "Analyze (actions)",
+                        "status": "queued",
+                        "conclusion": None,
+                        "started": None,
+                        "summary": "",
+                    },
+                ],
+            },
+            eval_now,
+        )["ci_ok"],
+        False,
     )
     case(
         "second trigger on the head blocks another",
