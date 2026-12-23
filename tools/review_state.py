@@ -504,17 +504,21 @@ def qodo_state(data: dict) -> dict:
         title = re.match(r"<summary>\s*\d+\.\s+(.*?)(?:</summary>|$)", block)
         if not title:
             continue
-        summary_line = (
-            block[: block.find("</summary>")] if "</summary>" in block else block[:300]
-        )
-        raw_title = title.group(1)
-        if "✓ Resolved" in summary_line:
+        # Qodo wraps a closed finding's title in <s>...</s> and appends the
+        # status as a following <code> element; an open finding has no
+        # status element. Inspect only the status part so a title that
+        # mentions the dismissed marker is not mistaken for a dismissed
+        # finding, and keep inline <code> text inside the title.
+        summary_html = title.group(1)
+        closed = re.match(r"<s>(.*?)</s>\s*(.*)$", summary_html)
+        title_html = closed.group(1) if closed else summary_html
+        status_html = closed.group(2) if closed else ""
+        if "✓ Resolved" in status_html:
             continue
-        if "✗ Dismissed" in summary_line:
-            title_text = _html_text(re.split(r"<code>", raw_title, maxsplit=1)[0])
-            dismissed.append({"title": title_text, "reason": _qodo_dismiss_reason(block)})
+        if "✗ Dismissed" in status_html:
+            dismissed.append({"title": _html_text(title_html), "reason": _qodo_dismiss_reason(block)})
             continue
-        open_titles.add(re.sub(r"\s+", " ", raw_title).strip())
+        open_titles.add(re.sub(r"\s+", " ", summary_html).strip())
     state = "clean" if _head_bound(bound, data["head"]) and not open_titles else (
         "findings" if _head_bound(bound, data["head"]) else "stale"
     )
@@ -2360,6 +2364,52 @@ def _selftest() -> int:
         )["state"],
         "stale",
     )
+    qodo_marker_title = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": "Review updated until commit 0123456\n\n"
+                    "<details>\n"
+                    "<summary>  1.  Explain ✗ Dismissed and ✓ Resolved handling "
+                    "<code>🐞 Bug</code></summary>\n"
+                    "<p>detail</p>\n"
+                    "</details>\n",
+                }
+            ],
+            "threads": [],
+        }
+    )
+    case("qodo marker text in an open title stays open", qodo_marker_title["open"], 1)
+    case("qodo marker text in an open title is findings", qodo_marker_title["state"], "findings")
+    qodo_code_title = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": "Review updated until commit 0123456\n\n"
+                    "<details>\n"
+                    "<summary>  1.  <s>Handle <code>foo</code> before default</s> "
+                    "<code>✗ Dismissed</code> <code>Requirement gap</code></summary>\n\n"
+                    "**Dismissed as** <code>False positive</code>\n"
+                    "</details>\n",
+                }
+            ],
+            "threads": [],
+        }
+    )
+    case(
+        "qodo dismissed title keeps inline code text",
+        qodo_code_title["dismissed"],
+        [{"title": "Handle foo before default", "reason": "False positive"}],
+    )
+    case("qodo dismissed title with inline code is clean", qodo_code_title["state"], "clean")
     case(
         "qodo quoted summary lines are ignored",
         qodo_state(
