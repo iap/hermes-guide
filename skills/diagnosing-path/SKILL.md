@@ -1,7 +1,7 @@
 ---
 name: diagnosing-path
 description: "Diagnose Hermes Agent path issues — the dual-venv layout (.venv/venv), how to detect which venv is active, the canonical resolution order, and best practices for code, scripts, and documentation that reference paths, including the PM-era no-in-tree-venv case."
-version: 1.6.2
+version: 1.6.3
 metadata:
   hermes:
     tags: [hermes, path, venv, python, troubleshooting, guide]
@@ -282,7 +282,8 @@ type -a hermes              # in the affected interactive shell: lists the funct
 # A fresh process only reproduces the affected shell if it matches its login mode:
 bash -ic 'type -a hermes'   # bash interactive non-login (~/.bashrc)
 bash -lic 'type -a hermes'  # bash interactive login (~/.bash_profile)
-zsh -lic 'type -a hermes'   # zsh interactive login (~/.zshrc, ~/.zprofile)
+zsh -ic 'type -a hermes'    # zsh interactive non-login (~/.zshrc)
+zsh -lic 'type -a hermes'   # zsh interactive login (~/.zprofile, ~/.zshrc)
 hermes --version           # "Install directory:" names the tree that actually runs
 # force the launcher's own order and print the module it would import:
 <launcher-python> -c "import sys; sys.path.insert(0, '<install-dir>'); import hermes_cli; print(hermes_cli.__file__)"
@@ -450,4 +451,4 @@ Replace the hardcoded path in your script with a dynamic resolution: `from herme
 
 *Facts re-verified 2026-12-03 against upstream source at `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: the node-pin repair sequence was re-checked on a macOS 12.7.6 Intel host; `hermes pm lock --bump` can hang there, and `--without` cannot be combined with package names. The corrected sequence is recorded in `diagnosing-update`. Running-copy resolution added 2026-12-20 against the live macOS install (Hermes v0.23.2+63.gd61cb27, upstream 6d43c91c): a zsh function shadowed the PATH shim, and the launcher's `sys.path.insert(0, <checkout>)` made a direct in-tree venv import resolve `$HERMES_HOME/installs/<key>/environments/<id>/workspace/hermes_cli` instead of the checkout the launcher runs.*
 
-*Facts re-verified 2026-12-23 against upstream source at `e4ff9836`: the shell-shadowing check runs `type -a hermes` in the affected interactive shell, since interactive non-login shells load rc files too; a fresh-process check must match the affected shell's login mode (`bash -ic` vs `bash -lic`, `zsh -lic`), and `type -a hermes` in that shell stays authoritative.*
+*Facts re-verified 2026-12-23 against upstream source at `e4ff9836`: the shell-shadowing check runs `type -a hermes` in the affected interactive shell, since interactive non-login shells load rc files too; a fresh-process check must match the affected shell's login mode (`bash -ic` vs `bash -lic`, `zsh -ic` vs `zsh -lic`), and `type -a hermes` in that shell stays authoritative.*
