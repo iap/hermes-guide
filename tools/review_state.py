@@ -39,6 +39,8 @@ CR_UP_TO_RE = re.compile(r"up to `?([0-9a-f]{4,40})`?", re.I)
 # `final_review_risk_coverage`, e.g.
 # <!-- final_review_risk_coverage:{"sourceCommitId":"<sha>",...} -->
 CR_SOURCE_RE = re.compile(r'"sourceCommitId"\s*:\s*"([0-9a-f]{40})"', re.I)
+CR_SUMMARY_MARK = "summarize by coderabbit.ai"
+CR_REPLY_MARK = "auto-generated reply by CodeRabbit"
 RATE_RE = re.compile(
     r"(?:next included review (?:will be )?available in|next included review in)"
     r"\s+(\d+)\s+(minutes?|hours?)",
@@ -494,31 +496,37 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
     # The summary comment carries the head it reviewed: the full source sha in
     # its coverage marker, else `up to <short sha>` (only when the full marker
-    # is absent). A later chat reply must not hide a valid full marker, so
-    # prefer the newest comment with a full marker, then the newest with an
-    # `up to` marker. Quoted lines are not evidence.
-    up_to = None
-    up_to_created = None
-    full_marked: list[tuple[dict, str]] = []
-    short_marked: list[tuple[dict, str]] = []
-    for c in comments:
-        text = _unquoted(c["body"])
+    # is absent). The newest summary comment is the applicable one; auto-
+    # generated replies and chat replies are not summaries, so a later reply
+    # with a stale abbreviated marker cannot hide a valid summary. Quoted lines
+    # are not evidence.
+    def marker(body: str | None) -> tuple[str, str] | None:
+        text = _unquoted(body)
         sources = CR_SOURCE_RE.findall(text)
         if sources:
-            full_marked.append((c, sources[-1]))
-            continue
+            return ("full", sources[-1])
         ups = CR_UP_TO_RE.findall(text)
         if ups:
-            short_marked.append((c, ups[-1]))
-    chosen = (
-        max(full_marked, key=lambda cm: cm[0]["updated"])
-        if full_marked
-        else (
-            max(short_marked, key=lambda cm: cm[0]["updated"]) if short_marked else None
-        )
-    )
+            return ("up to", ups[-1])
+        return None
+
+    marked: list[tuple[dict, tuple[str, str]]] = []
+    for c in comments:
+        m = marker(c["body"])
+        if m:
+            marked.append((c, m))
+    summaries = [
+        (c, m) for c, m in marked if CR_SUMMARY_MARK in (c["body"] or "")
+    ]
+    non_replies = [
+        (c, m) for c, m in marked if CR_REPLY_MARK not in (c["body"] or "")
+    ]
+    pool = summaries or non_replies or marked
+    chosen = max(pool, key=lambda cm: cm[0]["updated"]) if pool else None
+    up_to = None
+    up_to_created = None
     if chosen:
-        up_to = chosen[1]
+        up_to = chosen[1][1]
         # The immutable creation time: an in-place edit must not refresh a
         # stale summary past the head's check start.
         up_to_created = chosen[0]["created"]
@@ -1065,7 +1073,40 @@ def _selftest() -> int:
                         "user": CODERABBIT_LOGIN,
                         "created": "2026-12-19T04:00:00Z",
                         "updated": "2026-12-19T04:00:00Z",
-                        "body": "Earlier review noted up to `fedcba98`.",
+                        "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+                        "Earlier review noted up to `fedcba98`.",
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "newer up-to summary wins over an older full-marker summary",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"coveredCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"kind":"reviewed"} --> up to `fedcba`',
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "**Merge Risk:** **⚪ Minimal** · up to `012345`",
                     },
                 ],
                 "checks": ok_check,

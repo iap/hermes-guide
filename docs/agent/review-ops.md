@@ -86,7 +86,7 @@ different surface, and each surface has a decoy.
 |---|---|---|
 | Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
 | Greptile | the `Greptile Review` check-run on the head commit (read from `commits/<head>/check-runs`; its summary names the files reviewed and comments added) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit, a comment's mutable `commit_id` |
-| CodeRabbit | the check-run conclusion (success, non-no-op) on the head and the summary's full `sourceCommitId` (primary; an `up to` sha is a fallback only when the full marker is absent and must be created after the head's CodeRabbit check) | a `skipped` check, a no-op check summary, a rate-limit notice, a `DISMISSED` row |
+| CodeRabbit | the check-run conclusion (success, non-no-op) on the head and the newest CodeRabbit summary comment's full `sourceCommitId` (primary; an `up to` sha is a fallback only when the full marker is absent and must be created after the head's CodeRabbit check; auto-generated replies and chat replies are not summaries) | a `skipped` check, a no-op check summary, a rate-limit notice, a `DISMISSED` row |
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
 
@@ -235,8 +235,9 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
      malformed command, bot down); (b) check-run `success` with a non-no-op
-     summary but no review row - record mismatch unless a summary comment
-     binds this head: its full `sourceCommitId` marker matches it, or, only
+     summary but no review row - record mismatch unless the newest CodeRabbit
+     summary comment binds this head (auto-generated replies and chat replies
+     are not summaries): its full `sourceCommitId` marker matches it, or, only
      when that marker is absent, its `up to <sha>` prefix matches and the
      comment was created at or after the head's CodeRabbit check `started_at`
      (a comment-only review with no findings posts no review row;
