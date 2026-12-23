@@ -54,6 +54,7 @@ RATE_RE = re.compile(
     re.I,
 )
 TRIGGER_RE = re.compile(r"^(@coderabbitai (?:full )?review|/agentic_review)(?:\s|$)")
+CR_TRIGGER_RE = re.compile(r"^@coderabbitai (?:full )?review(?:\s|$)")
 NOOP_RE = re.compile(
     r"review (?:was )?skipped|rate.?limit|no (?:reviewable )?files", re.I
 )
@@ -591,7 +592,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         (
             c
             for c in data["comments"]
-            if re.match(r"^@coderabbitai", c["body"] or "") and _ts(c.get("created"))
+            if CR_TRIGGER_RE.match(c["body"] or "") and _ts(c.get("created"))
         ),
         key=lambda c: c["created"],
         default=None,
@@ -718,7 +719,7 @@ def evaluate(data: dict, now: datetime) -> dict:
         if boundary is None or (_ts(c["created"]) or now) >= boundary
     ]
     cr_triggers = [
-        c for c in on_head_triggers if re.match(r"^@coderabbitai", c["body"] or "")
+        c for c in on_head_triggers if CR_TRIGGER_RE.match(c["body"] or "")
     ]
     cr_trigger = bool(cr_triggers)
     open_threads = [t for t in data["threads"] if not t["resolved"]]
@@ -1244,6 +1245,44 @@ def _selftest() -> int:
                         "created": "2026-12-19T02:10:00Z",
                         "updated": "2026-12-19T02:10:00Z",
                         "body": "/agentic_review",
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:05:00Z",
+                        "completed": "2026-12-19T02:06:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "CodeRabbit chat after the trigger does not mask a no-op reply",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "@coderabbitai rate limit",
                     },
                 ],
                 "checks": [
@@ -2341,6 +2380,34 @@ def _selftest() -> int:
                         "created": "2026-12-19T02:10:00Z",
                         "updated": "2026-12-19T02:10:00Z",
                         "body": "/agentic_review",
+                    },
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+                code_completed="2026-12-19T02:06:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "later CodeRabbit chat does not mask a triggered no-op",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "@coderabbitai rate limit",
                     },
                 ],
                 code_check="success",
