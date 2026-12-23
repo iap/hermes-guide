@@ -526,10 +526,16 @@ gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
 
 `python tools/review_state.py --verify-ruleset` compares every active branch ruleset
 whose ref conditions cover `master` (literal refs, fnmatch patterns, `~ALL`,
-`~DEFAULT_BRANCH`, and exclusions) against the documented facts: name, active
-enforcement, required contexts and their integration ids, required rules,
-`CodeQL` as a `code_scanning` tool, approval and thread-resolution settings,
-the literal `refs/heads/master` include, and the single bypass actor.
+`~DEFAULT_BRANCH`, and exclusions) against the built-in baseline in
+`tools/review_state.py` (`RULESET_REQUIRED_RULES`, `RULESET_EXPECTED_CONTEXTS`,
+`RULESET_EXPECTED_SCANNERS`, `RULESET_EXPECTED_BYPASS`, plus the approval and
+thread-resolution expectations). That baseline mirrors the facts documented in
+this section: name, active enforcement, required contexts and their integration
+ids, required rules, `CodeQL` as a `code_scanning` tool, approval and
+thread-resolution settings, the literal `refs/heads/master` include, and the
+single bypass actor. The command compares the live ruleset with the Python
+baseline, not with this prose - a documented policy change must update both
+`docs/agent/review-ops.md` and the constants in `tools/review_state.py`.
 
 - **The required `gate` context is a commit _status_, not a check run.** The
   ruleset's `required_status_checks` entry named `gate` is satisfied only by a

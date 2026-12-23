@@ -318,7 +318,12 @@ def fetch_rulesets(repo: str) -> list[dict]:
 
 
 def ruleset_problems(live: dict) -> list[str]:
-    """Differences between the live ruleset and the documented facts."""
+    """Differences between the live ruleset and the built-in baseline.
+
+    The baseline constants in this file mirror the facts documented in
+    docs/agent/review-ops.md#branch-protection; a policy change must update
+    both.
+    """
     problems: list[str] = []
     if live.get("name") != "Default":
         problems.append(f"ruleset name {live.get('name')!r}, expected 'Default'")
@@ -2112,7 +2117,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--verify-ruleset",
         action="store_true",
-        help="compare the live branch ruleset with the facts review-ops.md documents",
+        help="compare the live branch ruleset with the built-in baseline "
+        "(mirrored in docs/agent/review-ops.md#branch-protection)",
     )
     args = parser.parse_args(argv)
     if args.selftest:
@@ -2136,7 +2142,10 @@ def main(argv: list[str] | None = None) -> int:
             for problem in problems:
                 print(f"FAIL: {problem}")
             if not problems:
-                print("OK: branch ruleset matches review-ops.md")
+                print(
+                    "OK: branch ruleset matches the built-in baseline "
+                    "(tools/review_state.py; mirrored in docs/agent/review-ops.md#branch-protection)"
+                )
             return 1 if problems else 0
         data = fetch(args.pr, repo)
         result = evaluate(data, now)
