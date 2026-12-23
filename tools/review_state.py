@@ -581,6 +581,26 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     check_ok = bool(
         check and check["conclusion"] == "success" and check_summary and not check_noop
     )
+    # A no-op check that predates the current request is not the reply to it
+    # (the request's own run may not be visible yet): keep waiting instead of
+    # escalating. Compare the check's completion with the newest trigger.
+    check_time = (
+        (_ts(check.get("completed")) or _ts(check.get("started"))) if check else None
+    )
+    latest_trigger = max(
+        (
+            c
+            for c in data["comments"]
+            if TRIGGER_RE.match(c["body"] or "") and _ts(c.get("created"))
+        ),
+        key=lambda c: c["created"],
+        default=None,
+    )
+    trigger_time = _ts(latest_trigger["created"]) if latest_trigger else None
+    noop_from_request = check_noop and (
+        trigger_time is None
+        or (check_time is not None and check_time >= trigger_time)
+    )
     pending = bool(check and check["status"] in {"queued", "in_progress"})
     submitted = [r for r in on_head if r.get("submitted")]
     approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
@@ -623,7 +643,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         state = "pending"
     elif check and check["conclusion"] == "skipped":
         state = "check-skipped"
-    elif check_noop:
+    elif noop_from_request:
         state = "check-noop"
     else:
         state = "record-mismatch" if on_head else "not-heard"
@@ -2036,6 +2056,7 @@ def _selftest() -> int:
         code_check="skipped",
         head_commit="2026-12-18T23:00:00Z",
         code_summary="Result: Success - Review completed",
+        code_started="2026-12-19T01:00:00Z",
     ):
         qodo_clean = [
             {
@@ -2063,7 +2084,7 @@ def _selftest() -> int:
                     "app": "coderabbitai",
                     "status": "completed",
                     "conclusion": code_check,
-                    "started": "2026-12-19T01:00:00Z",
+                    "started": code_started,
                     "summary": code_summary,
                 },
                 {
@@ -2181,10 +2202,31 @@ def _selftest() -> int:
                 ],
                 code_check="success",
                 code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
             ),
             eval_now,
         )["action"],
         "ESCALATE_CODERABBIT",
+    )
+    case(
+        "a no-op check predating the trigger keeps waiting",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+            ),
+            eval_now,
+        )["action"],
+        "WAIT_CODERABBIT",
     )
     case(
         "triggered no-op check with a head-bound COMMENTED row escalates",
@@ -2202,6 +2244,7 @@ def _selftest() -> int:
                     ],
                     code_check="success",
                     code_summary="Automatic reviews are disabled; review skipped",
+                    code_started="2026-12-19T02:05:00Z",
                 ),
                 "reviews": [
                     {
