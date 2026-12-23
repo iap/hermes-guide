@@ -660,6 +660,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         "open": len(open_threads),
         "reset": reset.isoformat().replace("+00:00", "Z") if reset else None,
         "refused_at": refused_at,
+        "served": check_ok,
     }
 
 
@@ -686,11 +687,12 @@ def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) ->
         return f"WAIT_UNTIL {cr['reset']}"
     if cr["state"] in {"pending", "findings"}:
         return "WAIT_CODERABBIT"
-    if cr_retry:
+    if cr_retry and not cr.get("served"):
         # One trigger per head; a request refused with a rate-limit reply is
         # not a review, so exactly one retry is allowed after reset_at. This
         # applies to a record mismatch too (e.g. an older no-op check that is
-        # not the reply to the refused request).
+        # not the reply to the refused request), unless a successful non-no-op
+        # check already served a review (record-mismatch waits).
         return "TRIGGER_CODERABBIT_ONCE"
     if cr["state"] == "record-mismatch":
         return "WAIT_CODERABBIT"
@@ -2444,6 +2446,21 @@ def _selftest() -> int:
             eval_now,
         )["action"],
         "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "refused request does not retry after a served review",
+        evaluate(
+            gate_data(
+                "success",
+                comments=refused,
+                code_check="success",
+                code_summary="Result: Success - Review completed",
+                code_started="2026-12-19T01:00:00Z",
+                code_completed="2026-12-19T01:05:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "WAIT_CODERABBIT",
     )
     case(
         "triggered no-op check with a head-bound COMMENTED row escalates",
