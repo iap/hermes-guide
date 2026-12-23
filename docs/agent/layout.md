@@ -16,6 +16,8 @@ tracked top-level path and every `.github/` file.
 | `skills/<name>/SKILL.md` | The skills tap surface (one directory per skill) |
 | `plugin-skills/<name>/SKILL.md` | Skills the plugin registers itself via `ctx.register_skill` — currently the `start` router. Outside `skills/` on purpose: the tap inventory, generated counts, and install loop stay exact |
 | `tools/check_*.py` | Guard linters — every one is a machine gate with an exit code |
+| `tools/check_gates.py` | Runs the local hermetic checks. Use `--list` to see which checks it includes |
+| `tools/review_state.py` | Reports reviews on the current PR commit and open threads. Use `--ledger-row` for the review ledger and `--verify-ruleset` to check branch protection |
 | `tools/sync_version.py` | Writes `plugin.yaml`'s version into `__init__.py`, `pyproject.toml`, and `SECURITY.md`; dry-run by default, fails closed on an unrecognized layout |
 | `tools/check_doc_style.py` | Tone guard: emoji outside Python string literals, filler phrases in Markdown prose |
 | `tools/check_eol_contract.py` | Line-ending guard: the `.gitattributes` rules the tracked tree depends on, plus `git ls-files --eol` proving the index is LF and `assets/` is binary |
@@ -31,8 +33,8 @@ tracked top-level path and every `.github/` file.
 | `docs/findings.md` | Generated catalog of stable finding ids with scope, impact, and fix (source: `checks.FINDING_IDS`) |
 | `assets/` | Binary documentation assets referenced from README.md (concept banner); never edited by hand |
 | `docs/embedding.md` | Host-app integration guide — guarantee chain, bridge patterns, eval scenario |
-| `.github/workflows/reusable-ci.yml` | The CI body: ubuntu+windows × Python 3.11/3.12 matrix, all gates |
-| `.github/workflows/ci.yml` | Thin caller that triggers `reusable-ci.yml` and passes it `base-ref` / `run-full-gate` |
+| `.github/workflows/reusable-ci.yml` | Ubuntu and Windows matrix with platform-specific steps. Full runs also check Python syntax and hermetic gates on Intel macOS |
+| `.github/workflows/ci.yml` | Passes `base-ref` and `run-full-gate` to reusable CI and publishes the combined result as the required `gate` commit status |
 | `.github/workflows/upstream-drift.yml` | Weekly watch; opens an issue when Hermes changes a watched file or drift-prone fact |
 | `.github/workflows/validate-claim.yml` | Compares recognized PR pass claims with the hermetic rerun's exit status |
 | `.github/workflows/label-prs.yml`, `label-pr-metadata.yml`, `labels-bootstrap.yml` | Auto-labelling (paths, then PR body); bootstrap creates the `assist:*` palette |
