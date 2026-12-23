@@ -689,7 +689,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     # the summary.
     reset = None
     refused_at = None
-    newest = None
+    newest: tuple[datetime, datetime] | None = None
     for c in comments:
         body = c["body"] or ""
         # CodeRabbit formats its own summary warning as a blockquote. In an
@@ -699,20 +699,18 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         rate = RATE_RE.search(text if reply else body)
         if not rate:
             continue
-        amount = int(rate.group(1))
-        unit = rate.group(2).lower()
         notice = c["created"]
         if not reply and CR_SUMMARY_MARK in text and c.get("updated"):
             notice = max(notice, c["updated"])
         stamp = datetime.fromisoformat(notice.replace("Z", "+00:00"))
-        if newest is None or stamp > newest[0]:
-            newest = (stamp, amount, unit)
+        minutes = int(rate.group(1)) * (60 if rate.group(2).lower().startswith("hour") else 1)
+        # GitHub timestamps have second precision. In a tie, wait longer.
+        window = (stamp, stamp + timedelta(minutes=minutes + 2))
+        if newest is None or window > newest:
+            newest = window
     if newest is not None:
-        stamp, amount, unit = newest
+        stamp, reset = newest
         refused_at = stamp.isoformat().replace("+00:00", "Z")
-        reset = stamp + timedelta(
-            minutes=amount, seconds=120
-        ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
     check_summary = (check.get("summary") or "").strip() if check else ""
     check_noop = bool(
         check
@@ -3251,6 +3249,20 @@ def _selftest() -> int:
         )["action"],
         "TRIGGER_CODERABBIT_ONCE",
     )
+    same_second = {
+        **refused[1],
+        "created": "2026-12-19T02:00:00Z",
+        "body": "**Next included review available in 2 minutes.**",
+    }
+    for first, second in ((same_second, inplace_refused[1]), (inplace_refused[1], same_second)):
+        case(
+            f"same-second notices keep the longer wait (first created {first['created']})",
+            evaluate(
+                gate_data("success", comments=[inplace_refused[0], first, second]),
+                datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
+            )["action"],
+            "WAIT_UNTIL 2026-12-19T02:34:00Z",
+        )
     chat_quote = {
         "user": CODERABBIT_LOGIN,
         "created": "2026-12-19T02:01:00Z",
