@@ -247,8 +247,8 @@ metadata:
   external projects use their own CI: `python tools/check_gates.py` (hermetic
   tier), `python tools/render_docs.py --write` (regenerate inventory blocks),
   `python tools/test_skill_counts.py` (README table + issue-template parity),
-  `python tools/check_skill_version_bump.py origin/master` (every changed
-  SKILL.md bumps up), and `python tools/check_cli_surface.py` (validates cited
+  the [skill version check](#checking-skill-versions), and
+  `python tools/check_cli_surface.py` (validates cited
   `hermes <cmd> <sub>` commands against the installed CLI at top-level and one
   subcommand depth; plugin commands come from a static mirror).
   `render_docs._word_num()` spells numbers up to thirty-two; a thirty-third
@@ -262,6 +262,33 @@ metadata:
   git tags. Stage a new path if you want the style and EOL checks to cover it;
   staging cannot fix a missing routing or table entry — add those entries (or
   remove the untracked directory) instead.
+
+### Checking skill versions
+
+Use the PR's actual base branch, as [CI does](.github/workflows/ci.yml).
+For a [stacked PR](#stacked-prs), the base is the parent PR's head branch.
+A bump already in the parent can hide a missing bump in the child if you
+compare both together against `master`.
+
+1. Confirm the target in GitHub or with `gh pr view <PR> --json baseRefName`.
+   Before opening a PR, use the intended target. Use the remote that hosts it.
+2. Fetch that branch and compare the working tree against its tip. For example,
+   for a PR targeting `master` on `origin`, run the following from the repo root.
+
+   ```sh
+   git fetch origin master && python tools/check_skill_version_bump.py FETCH_HEAD
+   ```
+
+   Substitute the parent branch for `master` in the fetch for a stacked PR.
+   Run the check immediately after a successful single-branch fetch. Another
+   fetch can replace `FETCH_HEAD`. You can also pass the fetched commit SHA
+   directly. Omitting the argument uses a merge base with `origin/master`.
+   If your branch is behind its target, [sync before review](docs/agent/deep-ops.md#handoff-and-coordination)
+   and repeat the check on the updated tree.
+3. Check that each edited `SKILL.md` version increased, including the plugin
+   router. A skipped comparison is expected only when no tracked skill changed.
+   Resolve fetch errors or an unexpected skip before claiming success. Record
+   the base in the validation notes and repeat after retargeting.
 
 ### Content rules
 
@@ -359,15 +386,13 @@ version, your platform (native Windows or POSIX), and the output of
    `actionlint -shellcheck=` locally before changing a workflow.
    Review order, bot-thread handling, and the merge gate are in
    [docs/agent/review-ops.md](docs/agent/review-ops.md).
-4. Fill in the PR template — **Environment** and **Validation Results** are read
-   by workflows, not just by reviewers. The validation table is machine-checked:
-   `validate-claim.yml` re-runs the hermetic gates against your head and fails the
-   check if your table does not match reality.
-5. Report anything you could not run as `not run` rather than omitting the row.
-   An honest gap is accepted; an unsupported claim is not.
-
-Because this repo is maintained from several platforms in parallel, a claim
-verified on one host is not verified on the others. Name the platform in the PR.
+4. Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Name the
+   verifying host in **Environment**. Keep pending platforms in Notes and
+   follow the [handoff procedure](docs/agent/deep-ops.md#os-labels-environment-and-assist-axes).
+5. In **Validation Results**, give commands, counts and final output. Record
+   `not run` with a reason for every skipped check. `validate-claim.yml` fails
+   when it recognizes a pass claim and the hermetic rerun fails. Reviewers
+   still need to check counts, coverage and host evidence.
 
 ### Priority labels
 
@@ -402,6 +427,10 @@ See https://docs.github.com/en/pull-requests/get-started/about-stacked-prs
 The changelog section ships **inside the version-bump PR**, not on the tag.
 `release.yml` only *checks* for it and fails closed when it is missing.
 
+Before bumping, run `git fetch --tags`, [check skill versions](#checking-skill-versions)
+against the PR target and run `python tools/check_no_active_release.py --version <proposed>`.
+Stop on a version regression or a refused bump.
+
 1. Bump `plugin.yaml` and run `python tools/sync_version.py --write` to update
    the four derived sites in one commit (`__init__.py`, the `SECURITY.md`
    policy sentence + supported table, and `pyproject.toml`). The
@@ -422,57 +451,62 @@ The changelog section ships **inside the version-bump PR**, not on the tag.
    CI-validated before any tag exists. Run it with the bump **uncommitted**, then
    commit both together: the generator titles the section from `plugin.yaml` in
    the working tree, and a bump that is already committed lands in the section
-   as an unscoped `release:` line under Chores. If you ran it after committing,
-   `git checkout -- CHANGELOG.md` and regenerate.
-3. Merge the PR. Then check readiness on the merged master:
-   `python tools/check_release_readiness.py`. If the checkout's upstream is not
-   `origin` (a fork or a temporary clone), pass
-   `--base-ref <remote>/<branch>` so the tree, CI and history items compare
-   against the right tip. It verdicts `READY` /
-   `READY WITH ADVISORIES` / `NOT READY` from tree state, version consistency,
-   changelog coverage, master CI, the off-host dogfood run, open `P1` issues,
-   the upstream catalog pin, and commits since the last tag. It must run here — after the new version and
-   section exist — not before the bump, where it would only re-verify the
-   previous release.
-   Before tagging, dispatch the off-host dogfood workflow on master:
-   `gh workflow run dogfood.yml --ref master`, then wait for the run to finish.
-   Readiness requires a successful dogfood run on the current tip
-   (`dogfood-report`); a missing, failed, or older-tip run blocks the tag. The
-   run installs Hermes at the workflow's pinned tag and the candidate plugin in
-   an isolated home, runs every scope through `hermes guide --fast --json`, and
-   publishes the report to the job summary.
+   as an unscoped `release:` line under Chores. If this happens, regenerate
+   from the pre-bump commit with the bump still in the working tree.
+   Run `python tools/check_gates.py`
+   and complete [review and merge checks](docs/agent/review-ops.md#pre-merge-cross-check).
+3. After the authorized merge, use a clean `master` checkout synced to the
+   upstream tip. Record the candidate SHA with `git rev-parse HEAD`. Confirm
+   the latest [off-host dogfood run](.github/workflows/dogfood.yml) for
+   that SHA succeeded. If needed, dispatch `gh workflow run dogfood.yml --ref master`
+   and wait for completion. The workflow installs pinned Hermes and the
+   candidate plugin in an isolated home, runs each scope through
+   `hermes guide --fast --json` and publishes a job summary. Link the run
+   in the release PR.
 
-   The local fallback for contributors with a healthy install is:
-   `python tools/check_skill_dogfood.py --release --require-live --report
-   reports/dogfood-<version>.md`. A broken local CLI is not a release blocker;
-   the dispatched run is the gate.
+   To diagnose a failure locally, run this from the checkout root. The parent
+   directory receives `dogfood-<version>.md`, keeping the checkout clean for
+   the readiness check. A successful off-host run is still required.
 
-   Advisory only — the tag stays a human decision. Before tagging, audit the one
-   drift direction the guard cannot see: compare
-   `git ls-tree -d --name-only <upstream-head>:plugins/` against
-   `PLUGIN_SUBCATEGORY_DIRS`. The guard proves every pinned name is real; only a
-   human notices a *new* upstream sub-category the pin omits (docs/agent/deep-ops.md,
-   "Values that drift go in `constants.py`"). Then push an annotated, SSH-signed
-   tag (`git tag -s v<plugin.yaml version> master`, or `tag.gpgsign true`
-   locally — same SSH key as commit signing); `release.yml` verifies the tag
-   matches `plugin.yaml`, that the tagged commit is on master, that every tag
-   has a section, and that the tag is annotated with a GitHub-verified
-   signature (the tag ruleset's required_signatures covers commits, not
-   the tag object).
-4. Re-pin the upstream catalog listing, after the release is published
-   (`gh release view v<version>`). Its `sha` and `version` live in
-   `plugin-catalog/hermes-guide.yaml` in `NousResearch/hermes-agent`, and they
-   follow the tag, not the merge commit: `sha` is
-   `git rev-parse v<version>^{commit}` and `version` is the tag without the
-   `v`. Edit that entry (refresh an open pin PR rather than opening a second
-   one), run `python scripts/validate_plugin_catalog.py plugin-catalog` in the
-      `NousResearch/hermes-agent` clone, then re-run `python tools/check_release_readiness.py` here. Its
-   `catalog-pin`
-   item reports the entry as current or lagging and fails a `sha` that belongs
-   to another tag, but it reads the merged upstream file, so it keeps reporting
-   the old pin as lagging until the upstream PR lands. The listing is ours to
-   maintain (AGENTS.md, "Not core, permanently"), reviewed upstream like any
-   other entry.
+   ```sh
+   python tools/check_skill_dogfood.py --release --require-live --report ..
+   ```
+
+4. Run `python tools/check_release_readiness.py` on that merged tip. Pass
+   `--base-ref <remote>/master` if the upstream remote differs from `origin`.
+   The checks cover tree sync, versions, changelog, master CI, dogfood,
+   open `P1` issues, the catalog pin and commits since the last tag.
+   `NOT READY` blocks tagging. For `READY WITH ADVISORIES`, verify unknowns
+   by hand. A fetch failure requires comparing `HEAD` to the live remote tip.
+   Missing, failed or stale dogfood runs block tagging. If master advances,
+   repeat the tip checks on the new candidate.
+5. Audit upstream plugin subcategories before tagging. In the Hermes checkout,
+   compare `git ls-tree -d --name-only <upstream-head>:plugins/` with
+   `PLUGIN_SUBCATEGORY_DIRS`. The [drift guard](docs/agent/deep-ops.md#values-that-drift-go-in-constantspy)
+   only checks that pinned names still exist. Look for new subcategories.
+6. The release decision stays with the maintainer, even for `READY`. With
+   authorization, create an annotated SSH-signed tag on the verified commit
+   using `git tag -s v<version> master`. Use the version in `plugin.yaml`.
+   For SSH signing, set `gpg.format=ssh` and `user.signingkey` to use the
+   commit signing key. Local `tag.gpgsign=true` enables signing by default.
+
+   Verify with `git tag -v v<version>`. In a fresh clone, point
+   `gpg.ssh.allowedSignersFile` at a trusted local allowed-signers file.
+   This repo ships none. Check for exit 0 and `Good "git" signature for`
+   on stderr. On POSIX, `git tag -v v<version> 1>/dev/null` hides the tag
+   payload on stdout. Confirm `git rev-parse v<version>^{commit}` equals
+   the tested SHA before pushing only that tag to the upstream remote.
+   `release.yml` checks the version, ancestry on master, changelog coverage
+   and GitHub verification of the annotated tag signature. Required commit
+   signatures alone do not cover the tag object.
+7. Confirm publication with `gh release view v<version>` before updating
+   `plugin-catalog/hermes-guide.yaml` in `NousResearch/hermes-agent`. Set
+   `sha` to `git rev-parse v<version>^{commit}` and `version` to the tag
+   without the `v`. Refresh an existing pin PR if one is open. Run
+   `python scripts/validate_plugin_catalog.py plugin-catalog` in that clone
+   and rerun `python tools/check_release_readiness.py` here. Its `catalog-pin`
+   item reads the merged upstream file, so a lagging pin is expected until
+   the upstream PR lands. A SHA belonging to another tag fails the check.
 
 CI runs `gen_changelog.py --check` on the PR, and it is part of the hermetic
 tier (`tools/check_gates.py`), so a forgotten section fails locally and in CI

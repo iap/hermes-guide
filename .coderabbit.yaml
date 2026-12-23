@@ -48,13 +48,13 @@ reviews:
     ignore_usernames:
       - "dependabot[bot]"
   auto_approvals:
-    # On: CodeRabbit may approve when required threads are resolved, the latest
-    # commit is reviewed, pre-merge checks pass, and the risk limits below are
-    # satisfied. The limits still gate it (a Moderate merge risk with a `low`
-    # limit withholds approval). The top-level `@coderabbitai resolve` command
-    # can also submit an approval within these limits - it is not
-    # resolution-only.
-    enabled: true
+    # Off: CodeRabbit submits its review as a comment and never requests changes,
+    # so a wording nit cannot block the PR; an unresolved thread still gates the
+    # merge through required_review_thread_resolution. The legacy
+    # `request_changes_workflow` key is an alias for this same setting: setting
+    # both to different values turns Automatic Approvals off and reports a
+    # configuration error, so it is not set here.
+    enabled: false
     max_merge_risk: low
     max_security_risk: low
   finishing_touches:
