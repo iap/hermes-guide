@@ -2,6 +2,68 @@
 
 All notable changes to hermes-guide are documented here.
 
+## v0.10.4 (2026-12-23)
+
+### Features
+
+- add display skin check and correct TUI theme facts ([#559](https://github.com/iap/hermes-guide/pull/559))
+- add context scope for compression budget ([#560](https://github.com/iap/hermes-guide/pull/560))
+- **tools**: add a read-only review-state reporter ([#552](https://github.com/iap/hermes-guide/pull/552))
+
+### Bug Fixes
+
+- **skills**: search only the venv's site-packages for hermes-agent metadata
+- **skills**: run the venv metadata and import checks in isolated mode
+- **skills**: add PowerShell launcher check and venv distribution check to Verification
+- **skills**: scope the launcher verification and anchor venv checks to the install directory
+- **skills**: gate the venv import check on an in-tree venv path
+- **skills**: verify the launcher's running copy and gate the venv import check
+- **skills**: qualify rc-file skipping for --norc and --noprofile shells
+- **skills**: add the zsh non-login fresh-process example
+- **skills**: address CodeRabbit findings on the status-bar and shell checks
+- **review**: pick the rate-limit notice by its effective time
+- **review**: measure an in-place CodeRabbit rate-limit notice from its update time
+- **review**: count Qodo dismissed findings as closed and verify trigger ownership from the PR timeline ([#567](https://github.com/iap/hermes-guide/pull/567))
+- **install-scan**: follow the current scanner layout ([#557](https://github.com/iap/hermes-guide/pull/557))
+- **ci**: surface the metadata parser fetch failure ([#553](https://github.com/iap/hermes-guide/pull/553))
+- resolve the deep-audit findings ([#542](https://github.com/iap/hermes-guide/pull/542))
+- **checks**: type the skill-walk stack frames ([#550](https://github.com/iap/hermes-guide/pull/550))
+- **checks**: evaluate the full engines range ([#547](https://github.com/iap/hermes-guide/pull/547))
+- **tools**: make the shallow-clone fixture portable to Windows ([#541](https://github.com/iap/hermes-guide/pull/541))
+- **ci**: restore trusted base-branch PR labelling ([#538](https://github.com/iap/hermes-guide/pull/538))
+- harden hook redaction and align repo docs ([#533](https://github.com/iap/hermes-guide/pull/533))
+
+### Documentation
+
+- **agents**: streamline instructions and align development workflows with CI ([#565](https://github.com/iap/hermes-guide/pull/565))
+- **skills**: running-copy and status-bar traps
+- **agent**: correct bot-review and branch-protection instructions ([#561](https://github.com/iap/hermes-guide/pull/561))
+- **skills**: add macOS 12 Playwright pitfall to diagnosing-browser ([#540](https://github.com/iap/hermes-guide/pull/540))
+- **skills**: use hermes migrate for agent import ([#554](https://github.com/iap/hermes-guide/pull/554))
+- reconcile review and release policy drift ([#555](https://github.com/iap/hermes-guide/pull/555))
+- **review**: define follow-up review rounds and rate-limit handling ([#551](https://github.com/iap/hermes-guide/pull/551))
+- reconcile AGENTS.md with its sources ([#548](https://github.com/iap/hermes-guide/pull/548))
+- separate maintainer workflow from shipped skills ([#543](https://github.com/iap/hermes-guide/pull/543))
+- gate CodeRabbit review requests to CODEOWNERs ([#534](https://github.com/iap/hermes-guide/pull/534))
+
+### Chores
+
+- Merge pull request #558 from iap/docs/path-running-copy
+- Merge master (c414962) into docs/path-running-copy and fix review findings
+- Merge pull request #570 from iap/fix/review-state-rate-limit-reset
+- Merge master after #568 into #570 for final review
+- **drift**: re-pin upstream baseline to e4ff9836 ([#568](https://github.com/iap/hermes-guide/pull/568))
+- **review**: mechanize ledger rows and ruleset facts ([#562](https://github.com/iap/hermes-guide/pull/562))
+- **ci**: drop the allowed_signers tag check ([#539](https://github.com/iap/hermes-guide/pull/539))
+- re-pin upstream drift baseline to 4616e51 ([#549](https://github.com/iap/hermes-guide/pull/549))
+- **ci**: bump setup-uv to 10.4.2 ([#537](https://github.com/iap/hermes-guide/pull/537))
+- bump upstream drift baseline to 92967c2 ([#536](https://github.com/iap/hermes-guide/pull/536))
+- add CODEOWNERS ([#535](https://github.com/iap/hermes-guide/pull/535))
+
+### Tests
+
+- **review**: distinguish the latest refusal from the longest wait
+
 ## v0.10.3 (2026-12-06)
 
 ### Bug Fixes
