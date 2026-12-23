@@ -10,6 +10,8 @@ Usage::
 
     python tools/review_state.py 550
     python tools/review_state.py 550 --json
+    python tools/review_state.py 550 --ledger-row
+    python tools/review_state.py --verify-ruleset
     python tools/review_state.py --selftest
 
 Exit codes: 0 every bot is head-bound and clean and no thread is open;
@@ -29,16 +31,30 @@ from datetime import datetime, timedelta, timezone
 
 QODO_LOGIN = "qodo-code-review"
 GREPTILE_LOGIN = "greptile-apps"
+GREPTILE_CHECK_APP = "greptile-apps"
 CODERABBIT_LOGIN = "coderabbitai"
+CODERABBIT_CHECK_APP = "coderabbitai"
 
 QODO_HEAD_RE = re.compile(r"review updated until commit\s*(?:<a[^>]*>)?([0-9a-f]{7,40})", re.I)
 CR_UP_TO_RE = re.compile(r"up to `?([0-9a-f]{4,40})`?", re.I)
+# CodeRabbit's summary carries the full reviewed commit in
+# `final_review_risk_coverage`, e.g.
+# <!-- final_review_risk_coverage:{"sourceCommitId":"<sha>",...} -->
+CR_SOURCE_RE = re.compile(r'"sourceCommitId"\s*:\s*"([0-9a-f]{40})"', re.I)
+CR_SUMMARY_MARK = "summarize by coderabbit.ai"
+CR_REPLY_MARK = "auto-generated reply by CodeRabbit"
+# Greptile's review evidence in its check-run output summary, e.g.
+# "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added."
+GREPTILE_SUMMARY_RE = re.compile(
+    r"\d+\s+files?\s+reviewed,\s+\d+\s+comments?\s+added", re.I
+)
 RATE_RE = re.compile(
     r"(?:next included review (?:will be )?available in|next included review in)"
     r"\s+(\d+)\s+(minutes?|hours?)",
     re.I,
 )
 TRIGGER_RE = re.compile(r"^(@coderabbitai (?:full )?review|/agentic_review)(?:\s|$)")
+CR_TRIGGER_RE = re.compile(r"^@coderabbitai (?:full )?review(?:\s|$)")
 NOOP_RE = re.compile(
     r"review (?:was )?skipped|rate.?limit|no (?:reviewable )?files", re.I
 )
@@ -142,6 +158,225 @@ def fetch(pr: int, repo: str) -> dict:
     }
 
 
+# Essential branch-ruleset facts documented in review-ops.md#branch-protection.
+# A mismatch means either the ruleset changed (update this and the document
+# deliberately) or the document is stale.
+RULESET_REQUIRED_RULES = {
+    "pull_request",
+    "required_signatures",
+    "non_fast_forward",
+    "code_scanning",
+    "required_status_checks",
+}
+MASTER_REF = "refs/heads/master"
+# Required contexts and the reporter GitHub binds each one to: a commit status
+# carries no integration id, while Analyze (actions) is the GitHub Actions
+# check run (integration 15368).
+RULESET_EXPECTED_CONTEXTS: dict[str, int | None] = {"gate": None, "Analyze (actions)": 15368}
+RULESET_EXPECTED_SCANNERS = {"CodeQL"}
+# RepositoryRole ids: maintain=2, write=4, admin=5.
+RULESET_EXPECTED_BYPASS = ("RepositoryRole", 5, "pull_request")
+
+
+def _ref_pattern_regex(pattern: str) -> re.Pattern[str]:
+    """Regex for a GitHub ref_name pattern.
+
+    GitHub uses Ruby File.fnmatch with File::FNM_PATHNAME: `*` and `?` never
+    match `/`, a `**/` path segment matches zero or more directories, and
+    `[...]` matches one character class member (never `/`). A `**` that is not
+    a whole path segment behaves like `*` and does not cross `/`.
+    """
+    out: list[str] = []
+    i = 0
+    component_start = True
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "/":
+            out.append("/")
+            component_start = True
+            i += 1
+        elif ch == "*":
+            if component_start and pattern.startswith("**/", i):
+                out.append("(?:.*/)?")
+                i += 3
+            else:
+                while i < len(pattern) and pattern[i] == "*":
+                    i += 1
+                out.append("[^/]*")
+                component_start = False
+        elif ch == "?":
+            out.append("[^/]")
+            component_start = False
+            i += 1
+        elif ch == "[":
+            end = pattern.find("]", i + 1)
+            if end == -1:
+                out.append(re.escape(ch))
+                i += 1
+            else:
+                inner = pattern[i + 1:end]
+                # Ruby's fnmatch negates a class with a leading `!` (and `^`).
+                if inner.startswith("!"):
+                    inner = "^" + inner[1:]
+                out.append(f"(?:(?!/)[{inner}])")
+                i = end + 1
+            component_start = False
+        else:
+            out.append(re.escape(ch))
+            component_start = False
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def _ref_matches(pattern: str, ref: str, default_branch: str | None) -> bool:
+    """Whether a ruleset ref_name condition entry matches `ref`.
+
+    GitHub accepts literal refs, fnmatch patterns, `~ALL` and `~DEFAULT_BRANCH`.
+    """
+    if pattern == "~ALL":
+        return True
+    if pattern == "~DEFAULT_BRANCH":
+        return default_branch is not None and ref == f"refs/heads/{default_branch}"
+    try:
+        return bool(_ref_pattern_regex(pattern).match(ref))
+    except re.error:
+        return pattern == ref
+
+
+def ruleset_covers(detail: dict, ref: str, default_branch: str | None) -> bool:
+    """Whether a ruleset's ref_name include/exclude conditions cover `ref`."""
+    cond = (detail.get("conditions") or {}).get("ref_name") or {}
+    includes = cond.get("include") or []
+    excludes = cond.get("exclude") or []
+    return any(_ref_matches(p, ref, default_branch) for p in includes) and not any(
+        _ref_matches(p, ref, default_branch) for p in excludes
+    )
+
+
+def _uses_default_branch(details: list[dict]) -> bool:
+    for d in details:
+        cond = (d.get("conditions") or {}).get("ref_name") or {}
+        if any("~DEFAULT_BRANCH" in (cond.get(key) or []) for key in ("include", "exclude")):
+            return True
+    return False
+
+
+def normalize_ruleset(detail: dict) -> dict:
+    """Normalize one ruleset API object into the facts review-ops.md documents."""
+    rules = detail.get("rules") or []
+    pull: dict = next((r for r in rules if r.get("type") == "pull_request"), {})
+    params = pull.get("parameters") or {}
+    contexts: dict[str, int | None] = {}
+    scanners: set[str] = set()
+    for rule in rules:
+        if rule.get("type") == "required_status_checks":
+            contexts = {
+                c.get("context", ""): c.get("integration_id")
+                for c in (rule.get("parameters") or {}).get("required_status_checks", [])
+            }
+        elif rule.get("type") == "code_scanning":
+            scanners |= {
+                t.get("tool")
+                for t in (rule.get("parameters") or {}).get("code_scanning_tools") or []
+            }
+    return {
+        "name": detail.get("name"),
+        "enforcement": detail.get("enforcement"),
+        "contexts": contexts,
+        "scanners": scanners,
+        "rules": {r.get("type") for r in rules},
+        "required_approving_review_count": params.get("required_approving_review_count"),
+        "required_review_thread_resolution": params.get("required_review_thread_resolution"),
+        "refs": set(
+            ((detail.get("conditions") or {}).get("ref_name") or {}).get("include") or []
+        ),
+        "bypass": {
+            (a.get("actor_type"), a.get("actor_id"), a.get("bypass_mode"))
+            for a in detail.get("bypass_actors") or []
+        },
+    }
+
+
+def _covering_rulesets(details: list[dict], default_branch: str | None) -> list[dict]:
+    """Active branch rulesets whose ref conditions cover master, Default first."""
+    covering = [d for d in details if ruleset_covers(d, MASTER_REF, default_branch)]
+    return sorted(covering, key=lambda d: (d.get("name") != "Default", d.get("name") or ""))
+
+
+def fetch_rulesets(repo: str) -> list[dict]:
+    """Normalized live branch rulesets covering master, read-only."""
+    listed = _json_lines(f"repos/{repo}/rulesets", ".[]")
+    branch = [
+        r for r in listed if r.get("target") == "branch" and r.get("enforcement") == "active"
+    ]
+    if not branch:
+        raise GateError("no active branch ruleset")
+    # The first active entry is not necessarily master's: read every one and
+    # keep only the rulesets whose ref conditions actually cover master,
+    # honoring include patterns, symbolic refs and exclusions.
+    details = [json.loads(_gh(["api", f"repos/{repo}/rulesets/{r['id']}"])) for r in branch]
+    default_branch = None
+    if _uses_default_branch(details):
+        default_branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
+    covering = _covering_rulesets(details, default_branch)
+    if not covering:
+        raise GateError(f"no active branch ruleset covers {MASTER_REF}")
+    return [normalize_ruleset(d) for d in covering]
+
+
+def ruleset_problems(live: dict) -> list[str]:
+    """Differences between the live ruleset and the built-in baseline.
+
+    The baseline constants in this file mirror the facts documented in
+    docs/agent/review-ops.md#branch-protection; a policy change must update
+    both.
+    """
+    problems: list[str] = []
+    if live.get("name") != "Default":
+        problems.append(f"ruleset name {live.get('name')!r}, expected 'Default'")
+    if live.get("enforcement") != "active":
+        problems.append(f"enforcement {live.get('enforcement')!r}, expected 'active'")
+    contexts = live.get("contexts") or {}
+    if contexts != RULESET_EXPECTED_CONTEXTS:
+        problems.append(
+            "required contexts "
+            f"{sorted(f'{k}:{v}' for k, v in contexts.items())}, expected "
+            f"{sorted(f'{k}:{v}' for k, v in RULESET_EXPECTED_CONTEXTS.items())}"
+        )
+    missing = RULESET_REQUIRED_RULES - (live.get("rules") or set())
+    if missing:
+        problems.append(f"missing rules {sorted(missing)}")
+    if live.get("required_approving_review_count") != 0:
+        problems.append(
+            "required_approving_review_count "
+            f"{live.get('required_approving_review_count')!r}, expected 0"
+        )
+    if live.get("required_review_thread_resolution") is not True:
+        problems.append("required_review_thread_resolution is not enforced")
+    if MASTER_REF not in (live.get("refs") or set()):
+        problems.append(
+            f"ruleset refs {sorted(live.get('refs') or set())}, expected {MASTER_REF}"
+        )
+    scanners = live.get("scanners") or set()
+    if not RULESET_EXPECTED_SCANNERS.issubset(scanners):
+        problems.append(
+            f"code scanning tools {sorted(scanners)}, expected "
+            f"{sorted(RULESET_EXPECTED_SCANNERS)} required"
+        )
+    bypass = live.get("bypass") or set()
+    if RULESET_EXPECTED_BYPASS not in bypass:
+        problems.append(
+            f"bypass actors {sorted(f'{t}:{i}:{m}' for t, i, m in bypass)}, "
+            "expected RepositoryRole:5:pull_request"
+        )
+    unexpected = sorted(
+        f"{t}:{i}:{m}" for t, i, m in bypass if (t, i, m) != RULESET_EXPECTED_BYPASS
+    )
+    if unexpected:
+        problems.append(f"unexpected bypass actors {unexpected}")
+    return problems
+
+
 def _ts(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -158,24 +393,53 @@ def _short(sha: str | None) -> str:
 
 
 def _head_bound(bound: str | None, head: str) -> bool:
-    return bool(bound) and head.startswith(bound)
+    return bool(bound) and head.startswith(bound or "")
 
 
-def _latest_check(checks: list[dict], name: str) -> dict | None:
+def _latest_check(
+    checks: list[dict], name: str, app: str | None = None
+) -> dict | None:
     # Keep queued runs (started_at is null until they begin) so a newer queued
     # rerun supersedes an older success on the same head; run ids increase with
-    # creation, so they order runs even when started is missing.
+    # creation, so they order runs even when started is missing. When app is
+    # given, only check runs published by that GitHub App count.
     runs = [c for c in checks if c["name"] == name]
+    if app is not None:
+        runs = [c for c in runs if c.get("app") == app]
     return max(runs, key=lambda c: (c.get("id") or 0, c.get("started") or "")) if runs else None
+
+
+def _unquoted(body: str | None) -> str:
+    """Comment text without quoted (`>`) lines."""
+    return "\n".join(
+        line for line in (body or "").splitlines() if not line.lstrip().startswith(">")
+    )
+
+
+def _qodo_head(body: str | None) -> str | None:
+    """Head named by a Qodo review summary, ignoring quoted (`>`) lines."""
+    heads = QODO_HEAD_RE.findall(_unquoted(body))
+    return heads[-1] if heads else None
 
 
 def qodo_state(data: dict) -> dict:
     comments = [c for c in data["comments"] if _login(c["user"]) == QODO_LOGIN]
     if not comments:
         return {"bot": "qodo", "state": "not-heard", "bound": None, "open": 0}
-    latest = max(comments, key=lambda c: c["updated"])
-    heads = QODO_HEAD_RE.findall(latest["body"] or "")
-    bound = heads[-1] if heads else None
+    # Qodo also posts quote replies to our comments from the same login; the
+    # review summary is a comment whose own (unquoted) text names the reviewed
+    # head. A summary that names the current head wins; otherwise take the
+    # newest summary (created time, then updated) so a stale one is reported.
+    reviewed = [c for c in comments if _qodo_head(c["body"])]
+    latest = max(
+        reviewed or comments,
+        key=lambda c: (
+            bool(_head_bound(_qodo_head(c["body"]), data["head"])),
+            c["created"],
+            c["updated"],
+        ),
+    )
+    bound = _qodo_head(latest["body"])
     open_titles: set[str] = set()
     for block in re.split(r"(?=<summary>)", latest["body"] or ""):
         title = re.match(r"<summary>\s*\d+\.\s+(.*?)(?:</summary>|$)", block)
@@ -187,7 +451,10 @@ def qodo_state(data: dict) -> dict:
     state = "clean" if _head_bound(bound, data["head"]) and not open_titles else (
         "findings" if _head_bound(bound, data["head"]) else "stale"
     )
-    return {"bot": "qodo", "state": state, "bound": bound, "open": len(open_titles)}
+    # Render the bound with the same head prefix the ledger row prints, so a
+    # head-bound verdict never reads as a mismatched (stale) row.
+    shown = _short(data["head"]) if _head_bound(bound, data["head"]) else _short(bound) or None
+    return {"bot": "qodo", "state": state, "bound": shown, "open": len(open_titles)}
 
 
 def greptile_state(data: dict) -> dict:
@@ -202,25 +469,40 @@ def greptile_state(data: dict) -> dict:
         for t in data["threads"]
         if _login(t["author"]) == GREPTILE_LOGIN and not t["resolved"]
     ]
-    check = _latest_check(data["checks"], "Greptile Review")
+    check = _latest_check(data["checks"], "Greptile Review", app=GREPTILE_CHECK_APP)
     submitted = [r for r in on_head if r.get("submitted")]
     approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
     changes = [r["submitted"] for r in submitted if r["state"] == "CHANGES_REQUESTED"]
     blocking = bool(changes) and (not approved or max(approved) <= max(changes))
+    # A successful check is evidence only when its summary reports the review
+    # it ran ("N files reviewed, M comments added"), not merely a green status.
+    check_summary = (check.get("summary") or "") if check else ""
+    check_clean = bool(
+        check
+        and check["conclusion"] == "success"
+        and GREPTILE_SUMMARY_RE.search(check_summary)
+    )
     if open_threads or blocking:
         state = "findings"
     elif on_head:
         state = "clean"
-    elif check and check["conclusion"] == "success":
+    elif check_clean:
         # The check runs on the head commit by construction, so with no
         # unresolved threads it is head-bound evidence of a clean pass.
         state = "clean"
     else:
         state = "not-heard"
+    # A clean check-run is bound to the head by construction; carry it so the
+    # generated ledger row names the reviewed head instead of '-'.
+    bound = (
+        _short(on_head[-1]["commit"])
+        if on_head
+        else (_short(data["head"]) if check_clean else None)
+    )
     return {
         "bot": "greptile",
         "state": state,
-        "bound": _short(on_head[-1]["commit"]) if on_head else None,
+        "bound": bound,
         "open": len(open_threads),
     }
 
@@ -235,13 +517,44 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     open_threads = [
         t for t in data["threads"] if _login(t["author"]) == CODERABBIT_LOGIN and not t["resolved"]
     ]
-    check = _latest_check(data["checks"], "CodeRabbit")
+    check = _latest_check(data["checks"], "CodeRabbit", app=CODERABBIT_CHECK_APP)
     comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
-    latest = max(comments, key=lambda c: c["updated"]) if comments else None
+    # The summary comment carries the head it reviewed: the full source sha in
+    # its coverage marker, else `up to <short sha>` (only when the full marker
+    # is absent). The newest summary comment is the applicable one; auto-
+    # generated replies and chat replies are not summaries, so a later reply
+    # with a stale abbreviated marker cannot hide a valid summary. Quoted lines
+    # are not evidence.
+    def marker(body: str | None) -> tuple[str, str] | None:
+        text = _unquoted(body)
+        sources = CR_SOURCE_RE.findall(text)
+        if sources:
+            return ("full", sources[-1])
+        ups = CR_UP_TO_RE.findall(text)
+        if ups:
+            return ("up to", ups[-1])
+        return None
+
+    # Only a review summary is evidence, never an auto-generated reply: a
+    # qualifying summary is a non-reply comment carrying either CodeRabbit's
+    # summary tag or the full sourceCommitId marker (an untagged full marker
+    # competes with tagged summaries; a tagged summary may use `up to`).
+    summaries: list[tuple[dict, tuple[str, str]]] = []
+    for c in comments:
+        text = _unquoted(c["body"])
+        if CR_REPLY_MARK in text:
+            continue
+        m = marker(c["body"])
+        if m and (CR_SUMMARY_MARK in text or m[0] == "full"):
+            summaries.append((c, m))
+    chosen = max(summaries, key=lambda cm: cm[0]["updated"]) if summaries else None
     up_to = None
-    if latest:
-        ups = CR_UP_TO_RE.findall(latest["body"] or "")
-        up_to = ups[-1] if ups else None
+    up_to_created = None
+    if chosen:
+        up_to = chosen[1][1]
+        # The immutable creation time: an in-place edit must not refresh a
+        # stale summary past the head's check start.
+        up_to_created = chosen[0]["created"]
     # A later chat reply must not erase a rate-limit refusal: read the newest
     # rate-limit notice on its own, and measure its reset from the immutable
     # created time (an edit must not move the retry time).
@@ -259,10 +572,35 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
             minutes=amount, seconds=120
         ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
         break
-    check_ok = bool(
+    check_summary = (check.get("summary") or "").strip() if check else ""
+    check_noop = bool(
         check
         and check["conclusion"] == "success"
-        and not NOOP_RE.search(check.get("summary") or "")
+        and NOOP_RE.search(check_summary)
+    )
+    # A successful check with an empty summary is not a completed review.
+    check_ok = bool(
+        check and check["conclusion"] == "success" and check_summary and not check_noop
+    )
+    # A no-op check that predates the current request is not the reply to it
+    # (the request's own run may not be visible yet): keep waiting instead of
+    # escalating. Compare the check's start with the newest CodeRabbit trigger
+    # (a /agentic_review for Qodo is not a CodeRabbit request); fail closed
+    # when the start time cannot establish the ordering.
+    check_time = _ts(check.get("started")) if check else None
+    latest_trigger = max(
+        (
+            c
+            for c in data["comments"]
+            if CR_TRIGGER_RE.match(c["body"] or "") and _ts(c.get("created"))
+        ),
+        key=lambda c: c["created"],
+        default=None,
+    )
+    trigger_time = _ts(latest_trigger["created"]) if latest_trigger else None
+    noop_from_request = check_noop and (
+        trigger_time is None
+        or (check_time is not None and check_time >= trigger_time)
     )
     pending = bool(check and check["status"] in {"queued", "in_progress"})
     submitted = [r for r in on_head if r.get("submitted")]
@@ -271,9 +609,32 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     # A later COMMENTED never clears a standing CHANGES_REQUESTED; only a
     # later APPROVED does.
     blocking = bool(changes) and (not approved or max(approved) <= max(changes))
+    # A comment-only review with no findings posts no review row: the check-run
+    # on the head plus the summary that names it are the record. A full source
+    # sha binds exactly; an abbreviated `up to` sha also has to postdate the
+    # head's CodeRabbit check (or head commit), so an old summary that happens
+    # to share a short prefix cannot clear a new head.
+    summary_created = _ts(up_to_created)
+    evidence_time = (
+        _ts(check.get("started")) if check else None
+    ) or _ts(data.get("head_commit"))
+    summary_bound = (
+        bool(up_to)
+        and _head_bound(up_to, data["head"])
+        and (
+            len(up_to or "") >= 40
+            or (
+                summary_created is not None
+                and evidence_time is not None
+                and summary_created >= evidence_time
+            )
+        )
+    )
     if open_threads or blocking:
         state = "findings"
     elif on_head and check_ok:
+        state = "clean"
+    elif check_ok and summary_bound:
         state = "clean"
     elif check_ok:
         state = "record-mismatch"
@@ -283,15 +644,23 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         state = "pending"
     elif check and check["conclusion"] == "skipped":
         state = "check-skipped"
+    elif noop_from_request:
+        state = "check-noop"
     else:
         state = "record-mismatch" if on_head else "not-heard"
+    bound: str | None
+    if on_head or summary_bound:
+        bound = _short(data["head"])
+    else:
+        bound = _short(up_to) if up_to else None
     return {
         "bot": "coderabbit",
         "state": state,
-        "bound": _short(on_head[-1]["commit"]) if on_head else up_to,
+        "bound": bound or None,
         "open": len(open_threads),
         "reset": reset.isoformat().replace("+00:00", "Z") if reset else None,
         "refused_at": refused_at,
+        "served": check_ok,
     }
 
 
@@ -316,13 +685,24 @@ def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) ->
         return "MERGE_IF_AUTHORIZED"
     if cr["state"] == "rate-limited":
         return f"WAIT_UNTIL {cr['reset']}"
-    if cr["state"] in {"pending", "findings", "record-mismatch"}:
+    if cr["state"] in {"pending", "findings"}:
         return "WAIT_CODERABBIT"
-    if cr_trigger:
+    if cr_retry and not cr.get("served"):
         # One trigger per head; a request refused with a rate-limit reply is
-        # not a review, so exactly one retry is allowed after reset_at.
-        if cr_retry:
-            return "TRIGGER_CODERABBIT_ONCE"
+        # not a review, so exactly one retry is allowed after reset_at. This
+        # applies to a record mismatch too (e.g. an older no-op check that is
+        # not the reply to the refused request), unless a successful non-no-op
+        # check already served a review (record-mismatch waits).
+        return "TRIGGER_CODERABBIT_ONCE"
+    if cr["state"] == "record-mismatch":
+        return "WAIT_CODERABBIT"
+    if cr["state"] == "check-noop":
+        # A completed no-op check (review skipped, no reviewable files, rate
+        # limit) is not a review. On an unqueued head it is the normal first
+        # state; after a trigger that it postdates it must surface for
+        # escalation.
+        return "ESCALATE_CODERABBIT" if cr_trigger else "TRIGGER_CODERABBIT_ONCE"
+    if cr_trigger:
         return "WAIT_CODERABBIT"
     return "TRIGGER_CODERABBIT_ONCE"
 
@@ -341,7 +721,7 @@ def evaluate(data: dict, now: datetime) -> dict:
         if boundary is None or (_ts(c["created"]) or now) >= boundary
     ]
     cr_triggers = [
-        c for c in on_head_triggers if re.match(r"^@coderabbitai", c["body"] or "")
+        c for c in on_head_triggers if CR_TRIGGER_RE.match(c["body"] or "")
     ]
     cr_trigger = bool(cr_triggers)
     open_threads = [t for t in data["threads"] if not t["resolved"]]
@@ -385,6 +765,36 @@ def evaluate(data: dict, now: datetime) -> dict:
         "action": action,
         "ready": ready,
     }
+
+
+# The ledger's verdict vocabulary (docs/agent/review-ops.md#review-ledger).
+_LEDGER_VERDICTS = {
+    "clean": "clean",
+    "findings": "findings",
+    "not-heard": "waiting",
+    "stale": "waiting",
+    "pending": "waiting",
+    "record-mismatch": "waiting",
+    "rate-limited": "rate-limited",
+    "check-skipped": "check-skipped",
+    "check-noop": "check-noop",
+}
+
+
+def ledger_rows(result: dict) -> list[str]:
+    """Review-ledger rows for the evaluated head.
+
+    Only the fields the state reader knows are filled; attempt, requested,
+    reply, findings and disposition stay '-' until an agent records them.
+    """
+    rows = []
+    for s in result["states"]:
+        verdict = _LEDGER_VERDICTS.get(s["state"], "waiting")
+        rows.append(
+            f"| {_short(result['head'])} | {s['bot']} | {s['bound'] or '-'} | - | - | - "
+            f"| {s.get('reset') or '-'} | - | - | {verdict} |"
+        )
+    return rows
 
 
 def _selftest() -> int:
@@ -467,6 +877,7 @@ def _selftest() -> int:
                 "checks": [
                     {
                         "name": "CodeRabbit",
+                        "app": "coderabbitai",
                         "status": "completed",
                         "conclusion": "skipped",
                         "started": "2026-12-19T01:00:00Z",
@@ -479,26 +890,25 @@ def _selftest() -> int:
         )["state"],
         "check-skipped",
     )
-    case(
-        "greptile head-bound check is evidence",
-        greptile_state(
-            {
-                "head": head,
-                "reviews": [],
-                "checks": [
-                    {
-                        "name": "Greptile Review",
-                        "status": "completed",
-                        "conclusion": "success",
-                        "started": "2026-12-19T01:00:00Z",
-                        "summary": "",
-                    }
-                ],
-                "threads": [],
-            }
-        )["state"],
-        "clean",
+    greptile_check_only = greptile_state(
+        {
+            "head": head,
+            "reviews": [],
+            "checks": [
+                {
+                    "name": "Greptile Review",
+                    "app": "greptile-apps",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started": "2026-12-19T01:00:00Z",
+                    "summary": "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added.",
+                }
+            ],
+            "threads": [],
+        }
     )
+    case("greptile head-bound check is evidence", greptile_check_only["state"], "clean")
+    case("greptile check-only verdict is bound to the head", greptile_check_only["bound"], "01234567")
     case(
         "greptile review on head is clean",
         greptile_state(
@@ -558,10 +968,11 @@ def _selftest() -> int:
     ok_check = [
         {
             "name": "CodeRabbit",
+            "app": "coderabbitai",
             "status": "completed",
             "conclusion": "success",
             "started": "2026-12-19T02:00:00Z",
-            "summary": "",
+            "summary": "Result: Success - Review completed",
         }
     ]
     case(
@@ -625,6 +1036,593 @@ def _selftest() -> int:
         "green check without review row",
         coderabbit_state(
             {"head": head, "reviews": [], "comments": [], "checks": ok_check, "threads": []},
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "comment-only clean review without a review row",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "Security architecture risk: Low · up to 012345 · Partial coverage",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "green check with a stale summary sha stays record-mismatch",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `fedcba98`",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "chat reply after summary keeps the head-bound up-to",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `012345`",
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:20:00Z",
+                        "updated": "2026-12-19T02:20:00Z",
+                        "body": "Here is how the trigger gate works: ...",
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "later stale up-to reply does not hide the full source marker",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T03:00:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} --> up to `012345`',
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T04:00:00Z",
+                        "updated": "2026-12-19T04:00:00Z",
+                        "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+                        "Earlier review noted up to `fedcba98`.",
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "newer up-to summary wins over an older full-marker summary",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"coveredCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"kind":"reviewed"} --> up to `fedcba`',
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "**Merge Risk:** **⚪ Minimal** · up to `012345`",
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "completed no-op check is a distinct non-review state",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "a no-op check with a head-bound review row is still check-noop",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+                "comments": [],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "a Qodo command does not mask a CodeRabbit no-op reply",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "/agentic_review",
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:05:00Z",
+                        "completed": "2026-12-19T02:06:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "CodeRabbit chat after the trigger does not mask a no-op reply",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "@coderabbitai rate limit",
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:05:00Z",
+                        "completed": "2026-12-19T02:06:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "an in-flight no-op check that started before the trigger is not the reply",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "completed": "2026-12-19T02:05:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "not-heard",
+    )
+    case(
+        "an empty CodeRabbit check summary is not a review",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    }
+                ],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "not-heard",
+    )
+    case(
+        "an empty CodeRabbit check summary does not clear a head-bound row",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+                "comments": [],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "greptile check with empty summary is not a review",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [],
+                "checks": [
+                    {
+                        "name": "Greptile Review",
+                        "app": "greptile-apps",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            }
+        )["state"],
+        "not-heard",
+    )
+    case(
+        "greptile check from another app is ignored",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [],
+                "checks": [
+                    {
+                        "name": "Greptile Review",
+                        "app": "github-actions",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added.",
+                    }
+                ],
+                "threads": [],
+            }
+        )["state"],
+        "not-heard",
+    )
+    case(
+        "old summary sharing a short sha does not clear a new head",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:30:00Z",
+                        "updated": "2026-12-19T01:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `012345`",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "stale abbreviated summary keeps its raw bound in the ledger row",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:30:00Z",
+                        "updated": "2026-12-19T01:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `012345`",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["bound"],
+        "012345",
+    )
+    case(
+        "untagged full-marker summary competes with a tagged up-to summary",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `fedcba98`",
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "a reply with a full sourceCommitId marker is not evidence",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "a CodeRabbit check from another app is ignored",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    }
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "github-actions",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "not-heard",
+    )
+    case(
+        "full sourceCommitId marker binds the summary to the head",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T00:30:00Z",
+                        "updated": "2026-12-19T00:30:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} --> up to `012345`',
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "full sourceCommitId marker on another head stays record-mismatch",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"coveredCommitId":"fedcba9876543210fedcba9876543210fedcba98",'
+                        '"kind":"reviewed"} --> up to `fedcba`',
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
             now,
         )["state"],
         "record-mismatch",
@@ -708,6 +1706,427 @@ def _selftest() -> int:
         "WAIT_CODERABBIT",
     )
     case(
+        "triggered no-op check escalates instead of waiting",
+        next_action(states("clean", "clean", "check-noop"), True),
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "unqueued no-op check still takes the first trigger",
+        next_action(states("clean", "clean", "check-noop"), False),
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "allowed retry wins over a no-op check",
+        next_action(states("clean", "clean", "check-noop"), True, True),
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    ledger = ledger_rows(
+        {
+            "head": head,
+            "states": [
+                {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+                {"bot": "greptile", "state": "findings", "bound": "01234567", "open": 1},
+                {
+                    "bot": "coderabbit",
+                    "state": "rate-limited",
+                    "bound": None,
+                    "open": 0,
+                    "reset": "2026-12-19T02:18:25Z",
+                },
+            ],
+        }
+    )
+    case(
+        "ledger qodo row",
+        ledger[0],
+        "| 01234567 | qodo | 01234567 | - | - | - | - | - | - | clean |",
+    )
+    case(
+        "ledger greptile row",
+        ledger[1],
+        "| 01234567 | greptile | 01234567 | - | - | - | - | - | - | findings |",
+    )
+    case(
+        "ledger coderabbit row",
+        ledger[2],
+        "| 01234567 | coderabbit | - | - | - | - | 2026-12-19T02:18:25Z | - | - | rate-limited |",
+    )
+    live = {
+        "name": "Default",
+        "enforcement": "active",
+        "contexts": {"gate": None, "Analyze (actions)": 15368},
+        "scanners": {"CodeQL"},
+        "rules": {
+            "deletion",
+            "pull_request",
+            "code_scanning",
+            "non_fast_forward",
+            "required_status_checks",
+            "required_signatures",
+        },
+        "required_approving_review_count": 0,
+        "required_review_thread_resolution": True,
+        "refs": {"refs/heads/master"},
+        "bypass": {("RepositoryRole", 5, "pull_request")},
+    }
+    case("ruleset matches", ruleset_problems(live), [])
+    drifted = {
+        **live,
+        "name": "Master",
+        "contexts": {"gate": None, "Analyze (actions)": None},
+        "scanners": {"Semgrep"},
+        "rules": {"pull_request", "required_status_checks"},
+        "refs": {"refs/heads/main"},
+        "bypass": {("RepositoryRole", 2, "always"), ("User", 123, "pull_request")},
+    }
+    case(
+        "ruleset drift is named",
+        ruleset_problems(drifted),
+        [
+            "ruleset name 'Master', expected 'Default'",
+            "required contexts ['Analyze (actions):None', 'gate:None'], expected "
+            "['Analyze (actions):15368', 'gate:None']",
+            "missing rules ['code_scanning', 'non_fast_forward', 'required_signatures']",
+            "ruleset refs ['refs/heads/main'], expected refs/heads/master",
+            "code scanning tools ['Semgrep'], expected ['CodeQL'] required",
+            "bypass actors ['RepositoryRole:2:always', 'User:123:pull_request'], expected "
+            "RepositoryRole:5:pull_request",
+            "unexpected bypass actors ['RepositoryRole:2:always', 'User:123:pull_request']",
+        ],
+    )
+    for name, detail, ref, default, want in [
+        (
+            "literal include covers",
+            {"conditions": {"ref_name": {"include": ["refs/heads/master"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "wildcard include covers",
+            {"conditions": {"ref_name": {"include": ["refs/heads/mas*"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "~ALL covers",
+            {"conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "~DEFAULT_BRANCH covers default",
+            {"conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}},
+            "refs/heads/master",
+            "master",
+            True,
+        ),
+        (
+            "~DEFAULT_BRANCH skips other",
+            {"conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "single star does not cross a slash",
+            {"conditions": {"ref_name": {"include": ["refs/heads/*"], "exclude": []}}},
+            "refs/heads/foo/master",
+            "main",
+            False,
+        ),
+        (
+            "double star crosses zero directories",
+            {"conditions": {"ref_name": {"include": ["refs/heads/**/master"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "double star crosses several directories",
+            {"conditions": {"ref_name": {"include": ["refs/heads/**/master"], "exclude": []}}},
+            "refs/heads/foo/bar/master",
+            "main",
+            True,
+        ),
+        (
+            "bare double star does not cross a slash",
+            {"conditions": {"ref_name": {"include": ["refs/**"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "bare double star exclusion does not drop master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/**"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            True,
+        ),
+        (
+            "embedded double star exclusion does not drop master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/ma**/ster"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            True,
+        ),
+        (
+            "embedded double star cannot cross a slash",
+            {"conditions": {"ref_name": {"include": ["refs/heads/ma**/ster"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "leading double star covers nested master",
+            {"conditions": {"ref_name": {"include": ["refs/**/master"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "negated class matches master",
+            {"conditions": {"ref_name": {"include": ["refs/heads/[!a]aster"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            True,
+        ),
+        (
+            "negated class excluding m does not match master",
+            {"conditions": {"ref_name": {"include": ["refs/heads/[!m]aster"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+        (
+            "negated class exclusion drops master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/[!a]aster"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
+        ),
+        (
+            "double star exclusion drops master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/**/master"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
+        ),
+        (
+            "~DEFAULT_BRANCH exclude drops master",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["~DEFAULT_BRANCH"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
+        ),
+        (
+            "excluded master is not covered",
+            {
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/master"],
+                        "exclude": ["refs/heads/master"],
+                    }
+                }
+            },
+            "refs/heads/master",
+            "master",
+            False,
+        ),
+        (
+            "other branch is not covered",
+            {"conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}},
+            "refs/heads/master",
+            "main",
+            False,
+        ),
+    ]:
+        case(name, ruleset_covers(detail, ref, default), want)
+    case(
+        "covering rulesets prefer Default and keep order stable",
+        [
+            d["name"]
+            for d in _covering_rulesets(
+                [
+                    {
+                        "name": "Other",
+                        "conditions": {"ref_name": {"include": ["refs/heads/master"]}},
+                    },
+                    {
+                        "name": "Default",
+                        "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}},
+                    },
+                ],
+                "master",
+            )
+        ],
+        ["Default", "Other"],
+    )
+    case(
+        "~DEFAULT_BRANCH detection reads include and exclude",
+        (
+            _uses_default_branch(
+                [
+                    {
+                        "conditions": {
+                            "ref_name": {
+                                "include": ["refs/heads/master"],
+                                "exclude": ["~DEFAULT_BRANCH"],
+                            }
+                        }
+                    }
+                ]
+            ),
+            _uses_default_branch(
+                [
+                    {
+                        "conditions": {
+                            "ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}
+                        }
+                    }
+                ]
+            ),
+            _uses_default_branch(
+                [
+                    {
+                        "conditions": {
+                            "ref_name": {"include": ["refs/heads/master"], "exclude": []}
+                        }
+                    }
+                ]
+            ),
+        ),
+        (True, True, False),
+    )
+    case(
+        "qodo bound is normalized to the head prefix",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "Review updated until commit 0123456",
+                    }
+                ],
+                "threads": [],
+            }
+        )["bound"],
+        "01234567",
+    )
+    case(
+        "qodo current-head summary wins over a newer-created stale one",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T03:00:00Z",
+                        "body": "Review updated until commit 0123456",
+                    },
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "Review updated until commit ffffffff",
+                    },
+                ],
+                "threads": [],
+            }
+        ),
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+    )
+    case(
+        "qodo quoted marker does not hide the review summary",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "Review updated until commit 0123456",
+                    },
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "> Review updated until commit ffffffff\n\nreply text",
+                    },
+                ],
+                "threads": [],
+            }
+        ),
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+    )
+    case(
+        "qodo quote reply does not hide the review summary",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "Review updated until commit 0123456",
+                    },
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "> Disposition for the open finding: ...",
+                    },
+                ],
+                "threads": [],
+            }
+        ),
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+    )
+
+    case(
         "rate-limited retry allowed after reset",
         next_action(
             [
@@ -744,7 +2163,15 @@ def _selftest() -> int:
         "WAIT_CODERABBIT",
     )
 
-    def gate_data(analyze, comments=None, code_check="skipped", head_commit="2026-12-18T23:00:00Z"):
+    def gate_data(
+        analyze,
+        comments=None,
+        code_check="skipped",
+        head_commit="2026-12-18T23:00:00Z",
+        code_summary="Result: Success - Review completed",
+        code_started="2026-12-19T01:00:00Z",
+        code_completed="2026-12-19T01:05:00Z",
+    ):
         qodo_clean = [
             {
                 "user": QODO_LOGIN,
@@ -760,17 +2187,20 @@ def _selftest() -> int:
             "checks": [
                 {
                     "name": "Greptile Review",
+                    "app": "greptile-apps",
                     "status": "completed",
                     "conclusion": "success",
                     "started": "2026-12-19T01:00:00Z",
-                    "summary": "",
+                    "summary": "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added.",
                 },
                 {
                     "name": "CodeRabbit",
+                    "app": "coderabbitai",
                     "status": "completed",
                     "conclusion": code_check,
-                    "started": "2026-12-19T01:00:00Z",
-                    "summary": "",
+                    "started": code_started,
+                    "completed": code_completed,
+                    "summary": code_summary,
                 },
                 {
                     "name": "Analyze (actions)",
@@ -789,6 +2219,46 @@ def _selftest() -> int:
         }
 
     eval_now = datetime(2026, 12, 19, 2, 40, tzinfo=timezone.utc)
+    base_gate = gate_data("success")
+    empty_check_ledger = ledger_rows(
+        evaluate(
+            {
+                **base_gate,
+                "checks": [
+                    c for c in base_gate["checks"] if c["name"] == "Analyze (actions)"
+                ]
+                + [
+                    {
+                        "name": "Greptile Review",
+                        "app": "greptile-apps",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    },
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    },
+                ],
+            },
+            eval_now,
+        )
+    )
+    case(
+        "ledger greptile row with empty check summary is not clean",
+        empty_check_ledger[1],
+        "| 01234567 | greptile | - | - | - | - | - | - | - | waiting |",
+    )
+    case(
+        "ledger coderabbit row with empty check summary is not clean",
+        empty_check_ledger[2],
+        "| 01234567 | coderabbit | - | - | - | - | - | - | - | waiting |",
+    )
     case(
         "ci ok with Analyze (actions) success",
         evaluate(gate_data("success"), eval_now)["ci_ok"],
@@ -831,6 +2301,211 @@ def _selftest() -> int:
             datetime(2026, 12, 19, 2, 10, tzinfo=timezone.utc),
         )["action"],
         "WAIT_UNTIL 2026-12-19T02:32:10Z",
+    )
+    case(
+        "triggered no-op success check escalates",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "a no-op check predating the trigger keeps waiting",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+            ),
+            eval_now,
+        )["action"],
+        "WAIT_CODERABBIT",
+    )
+    case(
+        "in-flight no-op check started before the trigger keeps waiting",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T01:00:00Z",
+                code_completed="2026-12-19T02:05:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "WAIT_CODERABBIT",
+    )
+    case(
+        "a later Qodo command does not mask a triggered no-op",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "/agentic_review",
+                    },
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+                code_completed="2026-12-19T02:06:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "later CodeRabbit chat does not mask a triggered no-op",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "@coderabbitai rate limit",
+                    },
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+                code_completed="2026-12-19T02:06:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "refused request with a head-bound row still retries after reset",
+        evaluate(
+            {
+                **gate_data(
+                    "success",
+                    comments=refused,
+                    code_check="success",
+                    code_summary="Automatic reviews are disabled; review skipped",
+                    code_started="2026-12-19T01:00:00Z",
+                    code_completed="2026-12-19T01:05:00Z",
+                ),
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+            },
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "refused request does not retry after a served review",
+        evaluate(
+            gate_data(
+                "success",
+                comments=refused,
+                code_check="success",
+                code_summary="Result: Success - Review completed",
+                code_started="2026-12-19T01:00:00Z",
+                code_completed="2026-12-19T01:05:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "WAIT_CODERABBIT",
+    )
+    case(
+        "triggered no-op check with a head-bound COMMENTED row escalates",
+        evaluate(
+            {
+                **gate_data(
+                    "success",
+                    comments=[
+                        {
+                            "user": "iap",
+                            "created": "2026-12-19T02:00:00Z",
+                            "updated": "2026-12-19T02:00:00Z",
+                            "body": "@coderabbitai review",
+                        }
+                    ],
+                    code_check="success",
+                    code_summary="Automatic reviews are disabled; review skipped",
+                    code_started="2026-12-19T02:05:00Z",
+                ),
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+            },
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "refused request retried after reset despite a no-op check",
+        evaluate(
+            gate_data(
+                "success",
+                comments=refused,
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+            ),
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
     )
     case(
         "chat reply after refusal keeps the retry",
@@ -963,23 +2638,51 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--now", help="ISO-8601 clock for rate-limit decisions (testing)")
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument(
+        "--ledger-row", action="store_true", help="print the review-ledger rows for the head"
+    )
+    parser.add_argument(
+        "--verify-ruleset",
+        action="store_true",
+        help="compare the live branch ruleset with the built-in baseline "
+        "(mirrored in docs/agent/review-ops.md#branch-protection)",
+    )
     args = parser.parse_args(argv)
     if args.selftest:
         return _selftest()
-    if args.pr is None:
-        parser.error("PR number is required unless --selftest")
+    if args.pr is None and not args.verify_ruleset:
+        parser.error("PR number is required unless --selftest or --verify-ruleset")
     now = (
         datetime.fromisoformat(args.now.replace("Z", "+00:00"))
         if args.now
         else datetime.now(timezone.utc)
     )
     try:
-        data = fetch(args.pr, _repo(args.repo))
+        repo = _repo(args.repo)
+        if args.verify_ruleset:
+            rulesets = fetch_rulesets(repo)
+            problems = [
+                (f"{live.get('name')}: " if len(rulesets) > 1 else "") + problem
+                for live in rulesets
+                for problem in ruleset_problems(live)
+            ]
+            for problem in problems:
+                print(f"FAIL: {problem}")
+            if not problems:
+                print(
+                    "OK: branch ruleset matches the built-in baseline "
+                    "(tools/review_state.py; mirrored in docs/agent/review-ops.md#branch-protection)"
+                )
+            return 1 if problems else 0
+        data = fetch(args.pr, repo)
         result = evaluate(data, now)
     except (GateError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    if args.json:
+    if args.ledger_row:
+        for row in ledger_rows(result):
+            print(row)
+    elif args.json:
         print(json.dumps(result, indent=2))
     else:
         print(f"PR head: {_short(result['head'])}")
