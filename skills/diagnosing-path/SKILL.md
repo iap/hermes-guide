@@ -1,7 +1,7 @@
 ---
 name: diagnosing-path
 description: "Diagnose Hermes Agent path issues — the dual-venv layout (.venv/venv), how to detect which venv is active, the canonical resolution order, and best practices for code, scripts, and documentation that reference paths, including the PM-era no-in-tree-venv case."
-version: 1.6.7
+version: 1.6.8
 metadata:
   hermes:
     tags: [hermes, path, venv, python, troubleshooting, guide]
@@ -278,7 +278,7 @@ Cause: the PATH lookup is not the launch path. Two independent traps:
 Diagnosis -- ask the launcher, not the venv:
 
 ```bash
-type -a hermes              # in the affected interactive shell: lists the function/alias and every PATH hit
+type -a hermes              # in the affected interactive shell: lists the function/alias and every PATH hit (PowerShell: Get-Command hermes -All)
 # A fresh process only reproduces the affected shell if it matches its login mode:
 bash -ic 'type -a hermes'   # bash interactive non-login (~/.bashrc)
 bash -lic 'type -a hermes'  # bash interactive login (~/.bash_profile)
@@ -406,7 +406,7 @@ Symptom: an import that works standalone fails inside Hermes with a missing C-ex
 After applying the fix, in the affected shell confirm the launcher runs the intended installation (the edited tree when the repair involved source edits):
 
 ```bash
-type -a hermes              # the function/alias and every PATH hit you expect
+type -a hermes              # the function/alias and every PATH hit you expect (PowerShell: Get-Command hermes -All)
 hermes --version           # "Install directory:" names the installation that actually runs
 # rerun the original failing command -- it must now succeed
 ```
@@ -417,6 +417,8 @@ Only when the checkout has an in-tree venv: first change to the install director
 cd '<install-dir>'         # the "Install directory:" reported by hermes --version
 # Confirm the venv resolves correctly
 python -c "from hermes_constants import project_venv_dir; print(project_venv_dir('.'))"
+# Confirm the resolved venv has the hermes-agent distribution (an import alone can load ./hermes_agent from the checkout root)
+$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -c "import importlib.metadata as m; print(m.distribution('hermes-agent').locate_file(''))"
 # Confirm the package is installed in the resolved venv
 $(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -c "import hermes_agent; print(hermes_agent.__file__)"
 ```
