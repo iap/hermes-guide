@@ -54,6 +54,13 @@ RATE_RE = re.compile(
     re.I,
 )
 TRIGGER_RE = re.compile(r"^(@coderabbitai (?:full )?review|/agentic_review)(?:\s|$)")
+# Qodo's dismissal metadata line, e.g. `**Dismissed as** <code>False positive</code>`.
+# Anchored to its own line so a finding title containing "Dismissed as" is never
+# mistaken for the recorded reason.
+QODO_DISMISS_RE = re.compile(
+    r"^\s*(?:\*\*Dismissed as:?\*\*|Dismissed as)\s*:?\s*(?:<code>)?(.*?)(?:</code>|\r?\n|$)",
+    re.I | re.M,
+)
 CR_TRIGGER_RE = re.compile(r"^@coderabbitai (?:full )?review(?:\s|$)")
 NOOP_RE = re.compile(
     r"review (?:was )?skipped|rate.?limit|no (?:reviewable )?files", re.I
@@ -71,6 +78,24 @@ query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
           path
           line
           comments(first: 1) { nodes { author { login } body } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+TIMELINE_QUERY = """
+query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      timelineItems(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on IssueComment { databaseId }
+          ... on PullRequestCommit { commit { oid } }
         }
       }
     }
@@ -132,6 +157,28 @@ def fetch(pr: int, repo: str) -> dict:
             " author: .comments.nodes[0].author.login}",
         ]
     )
+    timeline_out = _gh(
+        [
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            f"query={TIMELINE_QUERY}",
+            "-F",
+            f"owner={owner}",
+            "-F",
+            f"repo={name}",
+            "-F",
+            f"pr={pr}",
+            "--jq",
+            (
+                ".data.repository.pullRequest.timelineItems.nodes[]"
+                ' | if .__typename == "IssueComment" then {kind: "comment", id: .databaseId}'
+                ' elif .__typename == "PullRequestCommit" then {kind: "commit", oid: .commit.oid}'
+                " else empty end"
+            ),
+        ]
+    )
     return {
         "head": head,
         "reviews": _json_lines(
@@ -140,7 +187,7 @@ def fetch(pr: int, repo: str) -> dict:
         ),
         "comments": _json_lines(
             f"{base}/issues/{pr}/comments",
-            ".[] | {user: .user.login, created: .created_at, updated: .updated_at, body}",
+            ".[] | {id, user: .user.login, created: .created_at, updated: .updated_at, body}",
         ),
         "checks": _json_lines(
             f"{base}/commits/{head}/check-runs",
@@ -152,6 +199,7 @@ def fetch(pr: int, repo: str) -> dict:
         ),
         "merge_state": view["mergeStateStatus"],
         "threads": [json.loads(line) for line in threads_out.splitlines() if line.strip()],
+        "timeline": [json.loads(line) for line in timeline_out.splitlines() if line.strip()],
         "head_commit": _gh(
             ["api", f"{base}/commits/{head}", "--jq", ".commit.committer.date"]
         ).strip(),
@@ -416,6 +464,62 @@ def _unquoted(body: str | None) -> str:
     )
 
 
+def _html_text(fragment: str) -> str:
+    """Visible text of a small HTML fragment, whitespace normalized."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", fragment)).strip()
+
+
+def _qodo_dismiss_reason(block: str) -> str | None:
+    """Dismissal reason Qodo recorded on its metadata line, when present."""
+    match = QODO_DISMISS_RE.search(block)
+    if not match:
+        return None
+    return _html_text(match.group(1)) or None
+
+
+def _trigger_comments_on_head(data: dict, now: datetime) -> list[dict]:
+    """Trigger comments posted for the current head.
+
+    The PR timeline records when the head arrived on the PR: a trigger listed
+    before the head commit's PullRequestCommit node was meant for an earlier
+    head even when its timestamp is after the commit's committer date. Falls
+    back to the head boundary (earlier of the head commit committer date and
+    the earliest check-run start) when a timeline position is unknown.
+    """
+    head = data["head"]
+    checks_started = [
+        _ts(c.get("started")) for c in (data.get("checks") or []) if c.get("started")
+    ]
+    boundary_candidates = [
+        t for t in [_ts(data.get("head_commit")), *checks_started] if t
+    ]
+    boundary = min(boundary_candidates) if boundary_candidates else None
+    timeline = data.get("timeline") or []
+    head_arrival = None
+    for index, item in enumerate(timeline):
+        if item.get("kind") == "commit" and item.get("oid") == head:
+            head_arrival = index
+    comment_positions = {
+        item.get("id"): index
+        for index, item in enumerate(timeline)
+        if item.get("kind") == "comment" and item.get("id") is not None
+    }
+
+    def on_head(comment: dict) -> bool:
+        position = comment_positions.get(comment.get("id"))
+        if head_arrival is not None and position is not None:
+            return position > head_arrival
+        if boundary is None:
+            return True
+        return (_ts(comment["created"]) or now) >= boundary
+
+    return [
+        c
+        for c in data.get("comments", [])
+        if TRIGGER_RE.match(c["body"] or "") and on_head(c)
+    ]
+
+
 def _qodo_head(body: str | None) -> str | None:
     """Head named by a Qodo review summary, ignoring quoted (`>`) lines."""
     heads = QODO_HEAD_RE.findall(_unquoted(body))
@@ -425,7 +529,7 @@ def _qodo_head(body: str | None) -> str | None:
 def qodo_state(data: dict) -> dict:
     comments = [c for c in data["comments"] if _login(c["user"]) == QODO_LOGIN]
     if not comments:
-        return {"bot": "qodo", "state": "not-heard", "bound": None, "open": 0}
+        return {"bot": "qodo", "state": "not-heard", "bound": None, "open": 0, "dismissed": []}
     # Qodo also posts quote replies to our comments from the same login; the
     # review summary is a comment whose own (unquoted) text names the reviewed
     # head. A summary that names the current head wins; otherwise take the
@@ -441,20 +545,39 @@ def qodo_state(data: dict) -> dict:
     )
     bound = _qodo_head(latest["body"])
     open_titles: set[str] = set()
-    for block in re.split(r"(?=<summary>)", latest["body"] or ""):
+    dismissed: list[dict[str, str | None]] = []
+    for block in re.split(r"(?=<summary>)", _unquoted(latest["body"])):
         title = re.match(r"<summary>\s*\d+\.\s+(.*?)(?:</summary>|$)", block)
         if not title:
             continue
-        if "✓ Resolved" in block[:300]:
+        # Qodo wraps a closed finding's title in <s>...</s> and appends the
+        # status as a following <code> element; an open finding has no
+        # status element. Inspect only the status part so a title that
+        # mentions the dismissed marker is not mistaken for a dismissed
+        # finding, and keep inline <code> text inside the title.
+        summary_html = title.group(1)
+        closed = re.match(r"<s>(.*?)</s>\s*(.*)$", summary_html)
+        title_html = closed.group(1) if closed else summary_html
+        status_html = closed.group(2) if closed else ""
+        if "✓ Resolved" in status_html:
             continue
-        open_titles.add(re.sub(r"\s+", " ", title.group(1)).strip())
+        if "✗ Dismissed" in status_html:
+            dismissed.append({"title": _html_text(title_html), "reason": _qodo_dismiss_reason(block)})
+            continue
+        open_titles.add(re.sub(r"\s+", " ", summary_html).strip())
     state = "clean" if _head_bound(bound, data["head"]) and not open_titles else (
         "findings" if _head_bound(bound, data["head"]) else "stale"
     )
     # Render the bound with the same head prefix the ledger row prints, so a
     # head-bound verdict never reads as a mismatched (stale) row.
     shown = _short(data["head"]) if _head_bound(bound, data["head"]) else _short(bound) or None
-    return {"bot": "qodo", "state": state, "bound": shown, "open": len(open_titles)}
+    return {
+        "bot": "qodo",
+        "state": state,
+        "bound": shown,
+        "open": len(open_titles),
+        "dismissed": dismissed,
+    }
 
 
 def greptile_state(data: dict) -> dict:
@@ -591,7 +714,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     latest_trigger = max(
         (
             c
-            for c in data["comments"]
+            for c in _trigger_comments_on_head(data, now)
             if CR_TRIGGER_RE.match(c["body"] or "") and _ts(c.get("created"))
         ),
         key=lambda c: c["created"],
@@ -710,16 +833,7 @@ def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) ->
 def evaluate(data: dict, now: datetime) -> dict:
     head = data["head"]
     states = [qodo_state(data), greptile_state(data), coderabbit_state(data, now)]
-    checks_started = [_ts(c["started"]) for c in data["checks"] if c.get("started")]
-    boundary_candidates = [t for t in [ _ts(data.get("head_commit")), *checks_started ] if t]
-    # Earlier of the commit date and the first check-run; empty means fail closed.
-    boundary = min(boundary_candidates) if boundary_candidates else None
-    triggers = [c for c in data["comments"] if TRIGGER_RE.match(c["body"] or "")]
-    on_head_triggers = [
-        c
-        for c in triggers
-        if boundary is None or (_ts(c["created"]) or now) >= boundary
-    ]
+    on_head_triggers = _trigger_comments_on_head(data, now)
     cr_triggers = [
         c for c in on_head_triggers if CR_TRIGGER_RE.match(c["body"] or "")
     ]
@@ -1794,6 +1908,53 @@ def _selftest() -> int:
             "unexpected bypass actors ['RepositoryRole:2:always', 'User:123:pull_request']",
         ],
     )
+    import contextlib
+    import io
+
+    original_fetch_rulesets = globals()["fetch_rulesets"]
+    try:
+        globals()["fetch_rulesets"] = lambda repo: [live]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = main(["--verify-ruleset", "--repo", "o/r"])
+        case(
+            "verify-ruleset success is stdout only",
+            (code, stdout.getvalue().startswith("OK:"), stderr.getvalue()),
+            (0, True, ""),
+        )
+        globals()["fetch_rulesets"] = lambda repo: [drifted]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = main(["--verify-ruleset", "--repo", "o/r"])
+        case(
+            "verify-ruleset failure is stderr only",
+            (code, stdout.getvalue(), stderr.getvalue().startswith("FAIL: ")),
+            (1, "", True),
+        )
+    finally:
+        globals()["fetch_rulesets"] = original_fetch_rulesets
+    case(
+        "dismissed CodeRabbit review is not a record",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "DISMISSED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:00:00Z",
+                        "body": "",
+                    }
+                ],
+                "comments": [],
+                "checks": [],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "not-heard",
+    )
     for name, detail, ref, default, want in [
         (
             "literal include covers",
@@ -2075,7 +2236,7 @@ def _selftest() -> int:
                 "threads": [],
             }
         ),
-        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0, "dismissed": []},
     )
     case(
         "qodo quoted marker does not hide the review summary",
@@ -2099,7 +2260,7 @@ def _selftest() -> int:
                 "threads": [],
             }
         ),
-        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0, "dismissed": []},
     )
     case(
         "qodo quote reply does not hide the review summary",
@@ -2123,9 +2284,192 @@ def _selftest() -> int:
                 "threads": [],
             }
         ),
-        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0},
+        {"bot": "qodo", "state": "clean", "bound": "01234567", "open": 0, "dismissed": []},
     )
 
+    qodo_mixed_summary = (
+        "Review updated until commit <a href=\"https://github.com/o/r/commit/0123456\">0123456</a>\n\n"
+        "🔴 **High**\n\n"
+        "<details>\n"
+        "<summary>  1.  <s>Open finding</s> <code>🐞 Bug</code></summary>\n"
+        "<p>detail</p>\n"
+        "</details>\n\n"
+        "🟠 **Medium**\n\n"
+        "<details>\n"
+        "<summary>  2.  <s>Dismissed finding</s> <code>✗ Dismissed</code> <code>Requirement gap</code></summary>\n\n"
+        "<br/>\n\n"
+        "**Dismissed as** <code>False positive</code>\n\n"
+        "<details><summary>Dismissal explanation</summary>\n<pre>\nNot a real issue.\n</pre>\n</details>\n\n"
+        "<!-- qodo-finding-reference\n<code>↗ .coderabbit.yaml[R57]</code> <code>●● Moderate</code>\n-->\n"
+        "> <details>\n"
+        "><summary>Description</summary>\n"
+        "><pre>\n>Quoted text mentions <summary>  9.  <s>Quoted finding</s> <code>✗ Dismissed</code></summary>\n"
+        "></pre>\n"
+        "></details>\n"
+        "</details>\n"
+    )
+    qodo_mixed = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": qodo_mixed_summary,
+                }
+            ],
+            "threads": [],
+        }
+    )
+    case("qodo mixed summary counts only the open finding", qodo_mixed["open"], 1)
+    case("qodo mixed summary is findings", qodo_mixed["state"], "findings")
+    case(
+        "qodo mixed summary keeps the dismissal reason",
+        qodo_mixed["dismissed"],
+        [{"title": "Dismissed finding", "reason": "False positive"}],
+    )
+    qodo_dismissed_summary = (
+        "Review updated until commit 0123456\n\n"
+        "<details>\n"
+        "<summary>  1.  <s>Only finding</s> <code>✗ Dismissed</code> <code>Requirement gap</code></summary>\n\n"
+        "**Dismissed as** <code>False positive</code>\n"
+        "</details>\n"
+    )
+    qodo_dismissed = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": qodo_dismissed_summary,
+                },
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T02:00:00Z",
+                    "updated": "2026-12-19T02:00:00Z",
+                    "body": "> Review updated until commit ffffffff\n\nAll findings are dismissed.",
+                },
+            ],
+            "threads": [],
+        }
+    )
+    case("qodo all-dismissed summary is clean", qodo_dismissed["state"], "clean")
+    case("qodo all-dismissed summary counts zero open", qodo_dismissed["open"], 0)
+    case(
+        "qodo all-dismissed summary keeps the reason despite a plain reply",
+        qodo_dismissed["dismissed"],
+        [{"title": "Only finding", "reason": "False positive"}],
+    )
+    case(
+        "qodo dismissed summary on another head is stale",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": qodo_dismissed_summary.replace("0123456", "fffffff"),
+                    }
+                ],
+                "threads": [],
+            }
+        )["state"],
+        "stale",
+    )
+    qodo_marker_title = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": "Review updated until commit 0123456\n\n"
+                    "<details>\n"
+                    "<summary>  1.  Explain ✗ Dismissed and ✓ Resolved handling "
+                    "<code>🐞 Bug</code></summary>\n"
+                    "<p>detail</p>\n"
+                    "</details>\n",
+                }
+            ],
+            "threads": [],
+        }
+    )
+    case("qodo marker text in an open title stays open", qodo_marker_title["open"], 1)
+    case("qodo marker text in an open title is findings", qodo_marker_title["state"], "findings")
+    qodo_code_title = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": "Review updated until commit 0123456\n\n"
+                    "<details>\n"
+                    "<summary>  1.  <s>Handle <code>foo</code> before default</s> "
+                    "<code>✗ Dismissed</code> <code>Requirement gap</code></summary>\n\n"
+                    "**Dismissed as** <code>False positive</code>\n"
+                    "</details>\n",
+                }
+            ],
+            "threads": [],
+        }
+    )
+    case(
+        "qodo dismissed title keeps inline code text",
+        qodo_code_title["dismissed"],
+        [{"title": "Handle foo before default", "reason": "False positive"}],
+    )
+    case("qodo dismissed title with inline code is clean", qodo_code_title["state"], "clean")
+    qodo_metadata_title = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": "Review updated until commit 0123456\n\n"
+                    "<details>\n"
+                    "<summary>  1.  <s>Preserve Dismissed as metadata</s> "
+                    "<code>✗ Dismissed</code> <code>Requirement gap</code></summary>\n\n"
+                    "**Dismissed as** <code>False positive</code>\n"
+                    "</details>\n",
+                }
+            ],
+            "threads": [],
+        }
+    )
+    case(
+        "qodo dismissal reason is read from the metadata line, not the title",
+        qodo_metadata_title["dismissed"],
+        [{"title": "Preserve Dismissed as metadata", "reason": "False positive"}],
+    )
+    case(
+        "qodo quoted summary lines are ignored",
+        qodo_state(
+            {
+                "head": head,
+                "comments": [
+                    {
+                        "user": QODO_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": qodo_mixed_summary
+                        + "> <summary>  3.  <s>Quoted finding</s> <code>✗ Dismissed</code></summary>\n",
+                    }
+                ],
+                "threads": [],
+            }
+        )["open"],
+        1,
+    )
     case(
         "rate-limited retry allowed after reset",
         next_action(
@@ -2171,6 +2515,7 @@ def _selftest() -> int:
         code_summary="Result: Success - Review completed",
         code_started="2026-12-19T01:00:00Z",
         code_completed="2026-12-19T01:05:00Z",
+        timeline=None,
     ):
         qodo_clean = [
             {
@@ -2215,6 +2560,7 @@ def _selftest() -> int:
             ],
             "merge_state": "CLEAN",
             "threads": [],
+            "timeline": timeline or [],
             "head_commit": head_commit,
         }
 
@@ -2463,6 +2809,214 @@ def _selftest() -> int:
         "WAIT_CODERABBIT",
     )
     case(
+        "trigger posted before the head arrived is not on this head",
+        evaluate(
+            gate_data(
+                "success",
+                head_commit="2026-12-19T01:50:00Z",
+                comments=[
+                    {
+                        "id": 9001,
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+                code_completed="2026-12-19T02:06:00Z",
+                timeline=[
+                    {"kind": "comment", "id": 9001},
+                    {"kind": "commit", "oid": head},
+                ],
+            ),
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "trigger posted after the head arrived is on this head",
+        evaluate(
+            gate_data(
+                "success",
+                head_commit="2026-12-19T01:50:00Z",
+                comments=[
+                    {
+                        "id": 9001,
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+                code_completed="2026-12-19T02:06:00Z",
+                timeline=[
+                    {"kind": "commit", "oid": head},
+                    {"kind": "comment", "id": 9001},
+                ],
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "trigger missing from the timeline falls back to the boundary",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "id": 9002,
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+                code_completed="2026-12-19T02:06:00Z",
+                timeline=[
+                    {"kind": "commit", "oid": head},
+                    {"kind": "comment", "id": 9999},
+                ],
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "earlier-head trigger does not suppress a no-op check without a start time",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+                "comments": [
+                    {
+                        "id": 9009,
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": None,
+                        "completed": "2026-12-19T02:06:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+                "head_commit": "2026-12-19T01:50:00Z",
+                "timeline": [
+                    {"kind": "comment", "id": 9009},
+                    {"kind": "commit", "oid": head},
+                ],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "earlier-head trigger does not hide the first request on a no-op head",
+        evaluate(
+            {
+                **gate_data(
+                    "success",
+                    head_commit="2026-12-19T01:50:00Z",
+                    comments=[
+                        {
+                            "id": 9009,
+                            "user": "iap",
+                            "created": "2026-12-19T02:00:00Z",
+                            "updated": "2026-12-19T02:00:00Z",
+                            "body": "@coderabbitai review",
+                        }
+                    ],
+                    code_check="success",
+                    code_summary="Automatic reviews are disabled; review skipped",
+                    code_started=None,
+                    code_completed="2026-12-19T02:06:00Z",
+                    timeline=[
+                        {"kind": "comment", "id": 9009},
+                        {"kind": "commit", "oid": head},
+                    ],
+                ),
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:55:00Z",
+                        "body": "",
+                    }
+                ],
+            },
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "qodo dismissed finding does not hide an unresolved GitHub thread",
+        evaluate(
+            {
+                **gate_data(
+                    "success",
+                    comments=[
+                        {
+                            "user": QODO_LOGIN,
+                            "created": "2026-12-19T01:40:00Z",
+                            "updated": "2026-12-19T01:40:00Z",
+                            "body": qodo_dismissed_summary,
+                        },
+                        {
+                            "user": CODERABBIT_LOGIN,
+                            "created": "2026-12-19T01:45:00Z",
+                            "updated": "2026-12-19T01:45:00Z",
+                            "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                            "<!-- final_review_risk_coverage:"
+                            '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                            '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                            '"kind":"reviewed"} -->',
+                        },
+                    ],
+                    code_check="success",
+                ),
+                "threads": [
+                    {
+                        "author": QODO_LOGIN,
+                        "resolved": False,
+                        "outdated": False,
+                        "path": "tools/review_state.py",
+                        "line": 1,
+                    }
+                ],
+            },
+            eval_now,
+        )["action"],
+        "BLOCKED threads:1",
+    )
+    case(
         "triggered no-op check with a head-bound COMMENTED row escalates",
         evaluate(
             {
@@ -2667,7 +3221,7 @@ def main(argv: list[str] | None = None) -> int:
                 for problem in ruleset_problems(live)
             ]
             for problem in problems:
-                print(f"FAIL: {problem}")
+                print(f"FAIL: {problem}", file=sys.stderr)
             if not problems:
                 print(
                     "OK: branch ruleset matches the built-in baseline "

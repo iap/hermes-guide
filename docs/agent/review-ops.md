@@ -88,6 +88,8 @@ different surface, and each surface has a decoy.
 | Greptile | the `Greptile Review` check-run on the head commit published by the `greptile-apps` app (read from `commits/<head>/check-runs`) whose output summary reports its review (`N files reviewed, M comments added`) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit or app, a success check with an empty or evidence-free summary, a comment's mutable `commit_id` |
 | CodeRabbit | the `CodeRabbit` check-run published by the `coderabbitai` app (conclusion `success`, non-empty non-no-op summary) on the head and the newest CodeRabbit summary comment's full `sourceCommitId` (primary; an `up to` sha is a fallback only on a tagged summary when the full marker is absent and must be created after the head's CodeRabbit check). A summary is a non-reply comment carrying the `summarize by coderabbit.ai` tag or a full `sourceCommitId` marker; auto-generated replies and chat replies are never evidence; summaries are selected newest by `updated_at`; a rejected (stale) abbreviated summary is not displayed as the head | a `skipped` check, an empty or no-op check summary, a rate-limit notice, a `DISMISSED` row, a check from another app |
 
+A Qodo finding block is closed when its summary line carries Qodo's own status: `✓ Resolved` or `✗ Dismissed` (the dismissal reason, e.g. `<code>False positive</code>`, is kept in the state's `dismissed` list). A dismissed finding is not open, but it is not a clean verdict either unless the summary is head-bound and every finding is closed; quoted (`>`) summary lines are ignored, and a plain author reply never replaces the review summary. A technical GitHub review row in state `DISMISSED` stays excluded (it is never a record).
+
 ### Trigger gate (idempotent, head-bound) — run before every trigger
 
 `python tools/review_state.py <PR>` computes this gate mechanically (each bot's
@@ -113,12 +115,21 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    recent pending trigger. Retain each review's commit, body, and state in the
    history so a full review is distinguishable from an incremental one. A
    trigger counts as pending for THIS head only if it was posted after the
-   head boundary (the earlier of the head commit's committer date and the
-   earliest check-run on the head SHA) and its body is the command itself
-   (a mention in prose is not a request); require that the comment body
-   starts with the command and that a matching review or check-run record
-   exists before classifying a trigger as accepted. Check issue comments
-   before any manual trigger:
+   head arrived on the PR and its body is the command itself (a mention in
+   prose is not a request): `review_state.py` reads the PR timeline, and a
+   trigger comment listed before the head commit's `PullRequestCommit` node
+   was meant for an earlier head (a commit can be dated before a request
+   that was made for the previous head and pushed after it). When the
+   timeline has no position for the comment, it falls back to the head
+   boundary (the earlier of the head commit's committer date and the
+   earliest check-run on the head SHA); verify a trigger's ownership
+   against PR history when the timestamp alone is ambiguous. The same
+   on-head trigger set decides whether a no-op CodeRabbit check counts as
+   the reply to a request on this head (an earlier head's trigger never
+   suppresses that). Require that
+   the comment body starts with the command and that a matching review or
+   check-run record exists before classifying a trigger as accepted. Check
+   issue comments before any manual trigger:
 
        REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
        HEAD_SHA=$(gh pr view <PR> --json headRefOid -q .headRefOid)
@@ -177,6 +188,13 @@ way to decide "should I trigger?". Run it before posting any trigger command.
          --jq ".[] | select(.created_at > \"$HEAD_DATE\") \
                | select(.body | test(\"^(@coderabbitai (full )?review|/agentic_review)([[:space:]]|$)\")) \
                | {user: .user.login, created_at, body: .body[0:80]}" 
+       # Timeline ownership (when the timestamp boundary is ambiguous): a
+       # comment listed before the head commit's PullRequestCommit node was
+       # posted before that head arrived on the PR.
+       gh api graphql --paginate \
+         -f query='query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){timelineItems(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on IssueComment{databaseId createdAt} ... on PullRequestCommit{commit{oid}}}}}}}' \
+         -F owner=iap -F repo=hermes-guide -F pr=<PR> \
+         --jq '.data.repository.pullRequest.timelineItems.nodes[] | if .__typename=="IssueComment" then "comment \(.databaseId) \(.createdAt)" elif .__typename=="PullRequestCommit" then "commit \(.commit.oid)" else empty end'
 
 3. Decide by this table — trigger only in the "trigger" rows:
 
@@ -539,6 +557,9 @@ thread-resolution settings, the literal `refs/heads/master` include, and the
 single bypass actor. The command compares the live ruleset with the Python
 baseline, not with this prose - a documented policy change must update both
 `docs/agent/review-ops.md` and the constants in `tools/review_state.py`.
+A passing comparison prints one `OK:` line on stdout and exits 0; each
+mismatch prints `FAIL: ...` on stderr and the command exits 1; a read error
+prints `ERROR: ...` on stderr and exits 2.
 
 - **The required `gate` context is a commit _status_, not a check run.** The
   ruleset's `required_status_checks` entry named `gate` is satisfied only by a
