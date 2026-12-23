@@ -334,7 +334,13 @@ A trigger over the cap is answered with "Next included review available in N
 minutes". The window rolls, so N changes per attempt.
 
 1. `reset_at = reply.created_at + N minutes + 2 minutes`, recorded in UTC.
-   The relative string is not a record.
+   The relative string is not a record. Exception: CodeRabbit sometimes
+   injects the notice into its existing summary comment (the one carrying the
+   `summarize by coderabbit.ai` mark) by editing it in place; then
+   `created_at` is the earlier review and `updated_at` is when the notice
+   appeared, so use `updated_at` for a summary comment. A dedicated refusal
+   reply always uses its immutable `created_at`, so a later edit to it cannot
+   move the window.
 2. No trigger before `reset_at`: one inside the window posts another limit
    comment and no review.
 3. At `reset_at`, retry once, and only if the head is still settled. A

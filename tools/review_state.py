@@ -27,7 +27,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 QODO_LOGIN = "qodo-code-review"
 GREPTILE_LOGIN = "greptile-apps"
@@ -679,22 +679,36 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         # stale summary past the head's check start.
         up_to_created = chosen[0]["created"]
     # A later chat reply must not erase a rate-limit refusal: read the newest
-    # rate-limit notice on its own, and measure its reset from the immutable
-    # created time (an edit must not move the retry time).
+    # rate-limit notice on its own. A dedicated refusal reply is measured from
+    # its immutable created time (an edit must not move the window). When
+    # CodeRabbit injects the notice into its existing summary comment by
+    # editing it in place, created_at is the earlier review and updated_at is
+    # when the notice appeared, so use updated_at for a summary comment.
+    # Pick the notice by its effective time, not by created time: an older
+    # summary edited later can be newer than a dedicated refusal created after
+    # the summary.
     reset = None
     refused_at = None
-    for c in sorted(comments, key=lambda c: c["created"], reverse=True):
-        rate = RATE_RE.search(c["body"] or "")
+    newest = None
+    for c in comments:
+        body = c["body"] or ""
+        rate = RATE_RE.search(body)
         if not rate:
             continue
         amount = int(rate.group(1))
         unit = rate.group(2).lower()
-        stamp = datetime.fromisoformat(c["created"].replace("Z", "+00:00"))
+        notice = c["created"]
+        if CR_SUMMARY_MARK in body and c.get("updated"):
+            notice = max(notice, c["updated"])
+        stamp = datetime.fromisoformat(notice.replace("Z", "+00:00"))
+        if newest is None or stamp > newest[0]:
+            newest = (stamp, amount, unit)
+    if newest is not None:
+        stamp, amount, unit = newest
         refused_at = stamp.isoformat().replace("+00:00", "Z")
         reset = stamp + timedelta(
             minutes=amount, seconds=120
         ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
-        break
     check_summary = (check.get("summary") or "").strip() if check else ""
     check_noop = bool(
         check
@@ -963,6 +977,100 @@ def _selftest() -> int:
     )
     case("rate-limited state", cr["state"], "rate-limited")
     case("reset arithmetic", cr["reset"], "2026-12-19T02:18:25Z")
+    cr_inplace = coderabbit_state(
+        {
+            "head": head,
+            "reviews": [],
+            "comments": [
+                {
+                    "user": CODERABBIT_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T05:00:00Z",
+                    "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n"
+                    "> ## Review limit reached\n"
+                    "> **Next included review available in 32 minutes.**\n",
+                }
+            ],
+            "checks": [],
+            "threads": [],
+        },
+        datetime(2026, 12, 19, 5, 10, tzinfo=UTC),
+    )
+    case(
+        "in-place summary rate-limit notice uses updated time",
+        cr_inplace["refused_at"],
+        "2026-12-19T05:00:00Z",
+    )
+    case(
+        "in-place summary rate-limit reset",
+        cr_inplace["reset"],
+        "2026-12-19T05:34:00Z",
+    )
+    case("in-place summary rate-limit state", cr_inplace["state"], "rate-limited")
+    cr_edited_reply = coderabbit_state(
+        {
+            "head": head,
+            "reviews": [],
+            "comments": [
+                {
+                    "user": CODERABBIT_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T05:00:00Z",
+                    "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n\n"
+                    "**Next included review available in 32 minutes.**",
+                }
+            ],
+            "checks": [],
+            "threads": [],
+        },
+        datetime(2026, 12, 19, 1, 10, tzinfo=UTC),
+    )
+    case(
+        "edited dedicated refusal reply keeps created time",
+        cr_edited_reply["reset"],
+        "2026-12-19T01:34:00Z",
+    )
+    cr_mixed_notices = coderabbit_state(
+        {
+            "head": head,
+            "reviews": [],
+            "comments": [
+                {
+                    "user": CODERABBIT_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T03:00:00Z",
+                    "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                    "> **Next included review available in 32 minutes.**\n",
+                },
+                {
+                    "user": CODERABBIT_LOGIN,
+                    "created": "2026-12-19T02:00:00Z",
+                    "updated": "2026-12-19T02:00:00Z",
+                    "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n\n"
+                    "**Next included review available in 10 minutes.**",
+                },
+            ],
+            "checks": [],
+            "threads": [],
+        },
+        datetime(2026, 12, 19, 3, 10, tzinfo=UTC),
+    )
+    case(
+        "an edited summary notice newer than a dedicated refusal wins",
+        cr_mixed_notices["refused_at"],
+        "2026-12-19T03:00:00Z",
+    )
+    case(
+        "an edited summary notice newer than a dedicated refusal sets reset",
+        cr_mixed_notices["reset"],
+        "2026-12-19T03:34:00Z",
+    )
+    case(
+        "an edited summary notice newer than a dedicated refusal is rate-limited",
+        cr_mixed_notices["state"],
+        "rate-limited",
+    )
     cr_after = coderabbit_state(
         {
             "head": head,
@@ -2647,6 +2755,67 @@ def _selftest() -> int:
             datetime(2026, 12, 19, 2, 10, tzinfo=timezone.utc),
         )["action"],
         "WAIT_UNTIL 2026-12-19T02:32:10Z",
+    )
+    inplace_refused = [
+        {
+            "user": "iap",
+            "created": "2026-12-19T01:59:50Z",
+            "updated": "2026-12-19T01:59:50Z",
+            "body": "@coderabbitai review",
+        },
+        {
+            "user": CODERABBIT_LOGIN,
+            "created": "2026-12-19T01:00:00Z",
+            "updated": "2026-12-19T02:00:00Z",
+            "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+            "> ## Review limit reached\n"
+            "> **Next included review available in 32 minutes.**\n",
+        },
+    ]
+    case(
+        "in-place summary refusal is attributed to the trigger it answered",
+        evaluate(gate_data("success", comments=inplace_refused), eval_now)["action"],
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    case(
+        "in-place summary refusal waits before its updated reset",
+        evaluate(
+            gate_data("success", comments=inplace_refused),
+            datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
+        )["action"],
+        "WAIT_UNTIL 2026-12-19T02:34:00Z",
+    )
+    # The older reply expires at 04:02. The newer notice expires at 03:34.
+    # Pick by notice time even when the newer wait ends sooner.
+    mixed_refused = [
+        {
+            "user": "iap",
+            "created": "2026-12-19T02:55:00Z",
+            "updated": "2026-12-19T02:55:00Z",
+            "body": "@coderabbitai review",
+        },
+        {
+            "user": CODERABBIT_LOGIN,
+            "created": "2026-12-19T01:00:00Z",
+            "updated": "2026-12-19T03:00:00Z",
+            "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+            "> **Next included review available in 32 minutes.**\n",
+        },
+        {
+            "user": CODERABBIT_LOGIN,
+            "created": "2026-12-19T02:00:00Z",
+            "updated": "2026-12-19T02:00:00Z",
+            "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n\n"
+            "**Next included review available in 2 hours.**",
+        },
+    ]
+    case(
+        "the newest effective refusal authorizes the retry before the older window ends",
+        evaluate(
+            gate_data("success", comments=mixed_refused),
+            datetime(2026, 12, 19, 3, 40, tzinfo=UTC),
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
     )
     case(
         "triggered no-op success check escalates",
