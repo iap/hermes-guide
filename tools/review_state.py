@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 
 QODO_LOGIN = "qodo-code-review"
 GREPTILE_LOGIN = "greptile-apps"
+GREPTILE_CHECK_APP = "greptile-apps"
 CODERABBIT_LOGIN = "coderabbitai"
 CODERABBIT_CHECK_APP = "coderabbitai"
 
@@ -42,6 +43,11 @@ CR_UP_TO_RE = re.compile(r"up to `?([0-9a-f]{4,40})`?", re.I)
 CR_SOURCE_RE = re.compile(r'"sourceCommitId"\s*:\s*"([0-9a-f]{40})"', re.I)
 CR_SUMMARY_MARK = "summarize by coderabbit.ai"
 CR_REPLY_MARK = "auto-generated reply by CodeRabbit"
+# Greptile's review evidence in its check-run output summary, e.g.
+# "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added."
+GREPTILE_SUMMARY_RE = re.compile(
+    r"\d+\s+files?\s+reviewed,\s+\d+\s+comments?\s+added", re.I
+)
 RATE_RE = re.compile(
     r"(?:next included review (?:will be )?available in|next included review in)"
     r"\s+(\d+)\s+(minutes?|hours?)",
@@ -462,12 +468,19 @@ def greptile_state(data: dict) -> dict:
         for t in data["threads"]
         if _login(t["author"]) == GREPTILE_LOGIN and not t["resolved"]
     ]
-    check = _latest_check(data["checks"], "Greptile Review")
+    check = _latest_check(data["checks"], "Greptile Review", app=GREPTILE_CHECK_APP)
     submitted = [r for r in on_head if r.get("submitted")]
     approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
     changes = [r["submitted"] for r in submitted if r["state"] == "CHANGES_REQUESTED"]
     blocking = bool(changes) and (not approved or max(approved) <= max(changes))
-    check_clean = bool(check and check["conclusion"] == "success")
+    # A successful check is evidence only when its summary reports the review
+    # it ran ("N files reviewed, M comments added"), not merely a green status.
+    check_summary = (check.get("summary") or "") if check else ""
+    check_clean = bool(
+        check
+        and check["conclusion"] == "success"
+        and GREPTILE_SUMMARY_RE.search(check_summary)
+    )
     if open_threads or blocking:
         state = "findings"
     elif on_head:
@@ -558,12 +571,16 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
             minutes=amount, seconds=120
         ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
         break
+    check_summary = (check.get("summary") or "").strip() if check else ""
     check_noop = bool(
         check
         and check["conclusion"] == "success"
-        and NOOP_RE.search(check.get("summary") or "")
+        and NOOP_RE.search(check_summary)
     )
-    check_ok = bool(check and check["conclusion"] == "success" and not check_noop)
+    # A successful check with an empty summary is not a completed review.
+    check_ok = bool(
+        check and check["conclusion"] == "success" and check_summary and not check_noop
+    )
     pending = bool(check and check["status"] in {"queued", "in_progress"})
     submitted = [r for r in on_head if r.get("submitted")]
     approved = [r["submitted"] for r in submitted if r["state"] == "APPROVED"]
@@ -606,15 +623,15 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         state = "pending"
     elif check and check["conclusion"] == "skipped":
         state = "check-skipped"
-    elif check_noop and not on_head:
+    elif check_noop:
         state = "check-noop"
     else:
         state = "record-mismatch" if on_head else "not-heard"
-    bound = _short(on_head[-1]["commit"]) if on_head else up_to
-    if bound and _head_bound(bound, data["head"]):
+    bound: str | None
+    if on_head or summary_bound:
         bound = _short(data["head"])
-    elif bound:
-        bound = _short(bound)
+    else:
+        bound = _short(up_to) if up_to else None
     return {
         "bot": "coderabbit",
         "state": state,
@@ -855,10 +872,11 @@ def _selftest() -> int:
             "checks": [
                 {
                     "name": "Greptile Review",
+                    "app": "greptile-apps",
                     "status": "completed",
                     "conclusion": "success",
                     "started": "2026-12-19T01:00:00Z",
-                    "summary": "",
+                    "summary": "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added.",
                 }
             ],
             "threads": [],
@@ -929,7 +947,7 @@ def _selftest() -> int:
             "status": "completed",
             "conclusion": "success",
             "started": "2026-12-19T02:00:00Z",
-            "summary": "",
+            "summary": "Result: Success - Review completed",
         }
     ]
     case(
@@ -1156,6 +1174,144 @@ def _selftest() -> int:
         "check-noop",
     )
     case(
+        "a no-op check with a head-bound review row is still check-noop",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+                "comments": [],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "an empty CodeRabbit check summary is not a review",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    }
+                ],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "not-heard",
+    )
+    case(
+        "an empty CodeRabbit check summary does not clear a head-bound row",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+                "comments": [],
+                "checks": [
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "greptile check with empty summary is not a review",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [],
+                "checks": [
+                    {
+                        "name": "Greptile Review",
+                        "app": "greptile-apps",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            }
+        )["state"],
+        "not-heard",
+    )
+    case(
+        "greptile check from another app is ignored",
+        greptile_state(
+            {
+                "head": head,
+                "reviews": [],
+                "checks": [
+                    {
+                        "name": "Greptile Review",
+                        "app": "github-actions",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added.",
+                    }
+                ],
+                "threads": [],
+            }
+        )["state"],
+        "not-heard",
+    )
+    case(
         "old summary sharing a short sha does not clear a new head",
         coderabbit_state(
             {
@@ -1176,6 +1332,28 @@ def _selftest() -> int:
             now,
         )["state"],
         "record-mismatch",
+    )
+    case(
+        "stale abbreviated summary keeps its raw bound in the ledger row",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:30:00Z",
+                        "updated": "2026-12-19T01:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `012345`",
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["bound"],
+        "012345",
     )
     case(
         "untagged full-marker summary competes with a tagged up-to summary",
@@ -1857,7 +2035,7 @@ def _selftest() -> int:
         comments=None,
         code_check="skipped",
         head_commit="2026-12-18T23:00:00Z",
-        code_summary="",
+        code_summary="Result: Success - Review completed",
     ):
         qodo_clean = [
             {
@@ -1874,10 +2052,11 @@ def _selftest() -> int:
             "checks": [
                 {
                     "name": "Greptile Review",
+                    "app": "greptile-apps",
                     "status": "completed",
                     "conclusion": "success",
                     "started": "2026-12-19T01:00:00Z",
-                    "summary": "",
+                    "summary": "Greptile has reviewed the Pull Request.\n\n3 files reviewed, 0 comments added.",
                 },
                 {
                     "name": "CodeRabbit",
@@ -1904,6 +2083,46 @@ def _selftest() -> int:
         }
 
     eval_now = datetime(2026, 12, 19, 2, 40, tzinfo=timezone.utc)
+    base_gate = gate_data("success")
+    empty_check_ledger = ledger_rows(
+        evaluate(
+            {
+                **base_gate,
+                "checks": [
+                    c for c in base_gate["checks"] if c["name"] == "Analyze (actions)"
+                ]
+                + [
+                    {
+                        "name": "Greptile Review",
+                        "app": "greptile-apps",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    },
+                    {
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "summary": "",
+                    },
+                ],
+            },
+            eval_now,
+        )
+    )
+    case(
+        "ledger greptile row with empty check summary is not clean",
+        empty_check_ledger[1],
+        "| 01234567 | greptile | - | - | - | - | - | - | - | waiting |",
+    )
+    case(
+        "ledger coderabbit row with empty check summary is not clean",
+        empty_check_ledger[2],
+        "| 01234567 | coderabbit | - | - | - | - | - | - | - | waiting |",
+    )
     case(
         "ci ok with Analyze (actions) success",
         evaluate(gate_data("success"), eval_now)["ci_ok"],
@@ -1963,6 +2182,37 @@ def _selftest() -> int:
                 code_check="success",
                 code_summary="Automatic reviews are disabled; review skipped",
             ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "triggered no-op check with a head-bound COMMENTED row escalates",
+        evaluate(
+            {
+                **gate_data(
+                    "success",
+                    comments=[
+                        {
+                            "user": "iap",
+                            "created": "2026-12-19T02:00:00Z",
+                            "updated": "2026-12-19T02:00:00Z",
+                            "body": "@coderabbitai review",
+                        }
+                    ],
+                    code_check="success",
+                    code_summary="Automatic reviews are disabled; review skipped",
+                ),
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+            },
             eval_now,
         )["action"],
         "ESCALATE_CODERABBIT",
