@@ -2785,6 +2785,8 @@ def _selftest() -> int:
         )["action"],
         "WAIT_UNTIL 2026-12-19T02:34:00Z",
     )
+    # The older reply expires at 04:02. The newer notice expires at 03:34.
+    # Pick by notice time even when the newer wait ends sooner.
     mixed_refused = [
         {
             "user": "iap",
@@ -2804,11 +2806,11 @@ def _selftest() -> int:
             "created": "2026-12-19T02:00:00Z",
             "updated": "2026-12-19T02:00:00Z",
             "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n\n"
-            "**Next included review available in 10 minutes.**",
+            "**Next included review available in 2 hours.**",
         },
     ]
     case(
-        "the newest effective refusal authorizes the retry",
+        "the newest effective refusal authorizes the retry before the older window ends",
         evaluate(
             gate_data("success", comments=mixed_refused),
             datetime(2026, 12, 19, 3, 40, tzinfo=UTC),
