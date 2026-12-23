@@ -1,7 +1,7 @@
 ---
 name: diagnosing-path
 description: "Diagnose Hermes Agent path issues — the dual-venv layout (.venv/venv), how to detect which venv is active, the canonical resolution order, and best practices for code, scripts, and documentation that reference paths, including the PM-era no-in-tree-venv case."
-version: 1.6.8
+version: 1.6.9
 metadata:
   hermes:
     tags: [hermes, path, venv, python, troubleshooting, guide]
@@ -417,11 +417,13 @@ Only when the checkout has an in-tree venv: first change to the install director
 cd '<install-dir>'         # the "Install directory:" reported by hermes --version
 # Confirm the venv resolves correctly
 python -c "from hermes_constants import project_venv_dir; print(project_venv_dir('.'))"
-# Confirm the resolved venv has the hermes-agent distribution (an import alone can load ./hermes_agent from the checkout root)
-$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -c "import importlib.metadata as m; print(m.distribution('hermes-agent').locate_file(''))"
+# Confirm the resolved venv has the hermes-agent distribution (-I keeps the checkout root off sys.path; prints: hermes-agent <version> <venv site-packages>)
+$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -I -c "import importlib.metadata as m; d = m.distribution('hermes-agent'); print(d.metadata['Name'], d.version, d.locate_file(''))"
 # Confirm the package is installed in the resolved venv
-$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -c "import hermes_agent; print(hermes_agent.__file__)"
+$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -I -c "import hermes_agent; print(hermes_agent.__file__)"
 ```
+
+`-I` (isolated mode) ignores `PYTHONPATH` and the user site, and does not add the checkout root to `sys.path`, so neither check can be satisfied by checkout-local `hermes_agent.egg-info` or `./hermes_agent/`; `.pth`-based editable installs in the venv still resolve.
 
 On a PM-era install, verify the running copy through the launcher only and use the PM API for a dependency-environment check (see section D: `committed_venv()` / `project_python()`).
 
