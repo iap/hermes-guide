@@ -1,7 +1,7 @@
 ---
 name: diagnosing-path
 description: "Diagnose Hermes Agent path issues — the dual-venv layout (.venv/venv), how to detect which venv is active, the canonical resolution order, and best practices for code, scripts, and documentation that reference paths, including the PM-era no-in-tree-venv case."
-version: 1.6.4
+version: 1.6.5
 metadata:
   hermes:
     tags: [hermes, path, venv, python, troubleshooting, guide]
@@ -403,7 +403,15 @@ Symptom: an import that works standalone fails inside Hermes with a missing C-ex
 
 ## Verification
 
-After applying the fix:
+After applying the fix, in the affected shell confirm the launcher runs the edited tree:
+
+```bash
+type -a hermes              # the function/alias and every PATH hit you expect
+hermes --version           # "Install directory:" must name the edited tree
+# rerun the original failing command
+```
+
+When an in-tree venv exists (`project_venv_dir('.')` returns a path; it is `None` on a PM-era install), also confirm the venv resolves correctly and the package imports:
 
 ```bash
 # Confirm the venv resolves correctly
@@ -412,7 +420,7 @@ python -c "from hermes_constants import project_venv_dir; print(project_venv_dir
 $(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -c "import hermes_agent; print(hermes_agent.__file__)"
 ```
 
-Pass: venv resolves to the correct directory and the package imports.
+Pass: the launcher in the affected shell runs the edited tree; on a checkout with an in-tree venv, the venv resolves to the correct directory and the package imports.
 
 Fail: check which venv directories exist and resolve manually.
 
