@@ -1,7 +1,7 @@
 ---
 name: diagnosing-path
 description: "Diagnose Hermes Agent path issues — the dual-venv layout (.venv/venv), how to detect which venv is active, the canonical resolution order, and best practices for code, scripts, and documentation that reference paths, including the PM-era no-in-tree-venv case."
-version: 1.5.28
+version: 1.6.10
 metadata:
   hermes:
     tags: [hermes, path, venv, python, troubleshooting, guide]
@@ -266,6 +266,31 @@ Fix: run Hermes through its own environment — `<checkout>/.venv/bin/hermes` fo
 
 Upstream's `project_venv_dir()` resolves `venv/` first, so scripts mirroring Hermes core pick `venv/` — which may be the stale one if this checkout is uv-managed. Don't guess: find the live one (e.g. `venv/bin/pip show hermes-agent` vs `.venv/bin/pip show hermes-agent`, or `hermes doctor`), then delete the stale directory to remove the ambiguity.
 
+### A source edit has no effect (the wrong copy is running)
+
+Symptom: you edit a module in the tree `which hermes` resolves to, open a new terminal, and the behavior is unchanged -- no error, no traceback.
+
+Cause: the PATH lookup is not the launch path. Two independent traps:
+
+1. **A shell function shadows the binary.** `hermes () { "$HOME/.hermes/hermes-agent/.hermes/bin/hermes" "$@" }` in the rc file wins over every PATH entry, and `command -v hermes` then prints just `hermes`. Run `type -a hermes` in the same interactive shell where Hermes misbehaves: interactive shells load functions from their own rc files (Bash `~/.bashrc` for non-login interactive, `~/.bash_profile` for login; zsh `~/.zshrc` for both), so the shell that owns the function is the one that lists it. A non-login interactive shell can load functions too; only non-interactive shells skip rc files by default, and interactive shells can skip them with startup flags as well (Bash `--norc`/`--noprofile`, zsh `-f`/`--no-rcs`), so match the affected shell's startup flags as well as its login mode. `type -a hermes` in the affected shell stays authoritative.
+2. **The launcher and a directly invoked venv python resolve different copies.** The generated launcher starts with `sys.path.insert(0, '<install-dir>')`, while `<install-dir>/.venv/bin/python -c "import hermes_cli"` can resolve `$HERMES_HOME/installs/<key>/environments/<id>/workspace/hermes_cli` instead, through the venv's bootstrap. Same venv, two different `hermes_cli` copies.
+
+Diagnosis -- ask the launcher, not the venv:
+
+```bash
+type -a hermes              # in the affected interactive shell: lists the function/alias and every PATH hit (PowerShell: Get-Command hermes -All)
+# A fresh process only reproduces the affected shell if it matches its login mode:
+bash -ic 'type -a hermes'   # bash interactive non-login (~/.bashrc)
+bash -lic 'type -a hermes'  # bash interactive login (~/.bash_profile)
+zsh -ic 'type -a hermes'    # zsh interactive non-login (~/.zshrc)
+zsh -lic 'type -a hermes'   # zsh interactive login (~/.zprofile, ~/.zshrc)
+hermes --version           # "Install directory:" names the tree that actually runs
+# force the launcher's own order and print the module it would import:
+<launcher-python> -c "import sys; sys.path.insert(0, '<install-dir>'); import hermes_cli; print(hermes_cli.__file__)"
+```
+
+Fix: edit the tree named by `hermes --version` (`Install directory:`), then restart Hermes. A workspace under `$HERMES_HOME/installs/<key>/environments/` is PM-managed and can be replaced by an update; a local edit there does not survive, so re-apply it to the checkout or drop it.
+
 ### A protection or PATH feature silently does nothing
 
 Symptom: an update/protection/preflight step reports success but never ran. Cause: a **venv-only** check on a **`.venv`-only** checkout — the class tracked by **#79542**; its canonical instances (`_venv_scripts_dir`, the service-PATH builder) were fixed or retired upstream during 2026-09. Confirm the layout first (`ls -d venv .venv`), then treat any venv-name-specific check as suspect and resolve through `project_venv_dir()`.
@@ -378,16 +403,31 @@ Symptom: an import that works standalone fails inside Hermes with a missing C-ex
 
 ## Verification
 
-After applying the fix:
+After applying the fix, in the affected shell confirm the launcher runs the intended installation (the edited tree when the repair involved source edits):
 
 ```bash
-# Confirm the venv resolves correctly
-python -c "from hermes_constants import project_venv_dir; print(project_venv_dir('.'))"
-# Confirm the package is installed in the resolved venv
-$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -c "import hermes_agent; print(hermes_agent.__file__)"
+type -a hermes              # the function/alias and every PATH hit you expect (PowerShell: Get-Command hermes -All)
+hermes --version           # "Install directory:" names the installation that actually runs
+# rerun the original failing command -- it must now succeed
 ```
 
-Pass: venv resolves to the correct directory and the package imports.
+Only when the checkout has an in-tree venv: first change to the install directory reported by `hermes --version` (`Install directory:`), because `project_venv_dir('.')` resolves against the current directory. The resolved path must be that checkout's own `venv/` or `.venv/`; on a PM-era install it can be `None` or a provenance-matched out-of-tree venv under `$HERMES_HOME/venvs/<name>`. Then also confirm the venv resolves correctly and the package imports:
+
+```bash
+cd '<install-dir>'         # the "Install directory:" reported by hermes --version
+# Confirm the venv resolves correctly
+python -c "from hermes_constants import project_venv_dir; print(project_venv_dir('.'))"
+# Confirm the resolved venv's site-packages has the hermes-agent distribution (prints: hermes-agent <version> <venv site-packages>)
+$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -I -c "import importlib.metadata as m, sys, sysconfig; sp = sysconfig.get_path('purelib'); d = next(m.Distribution.discover(name='hermes-agent', path=[sp]), None); print(d.metadata['Name'], d.version, d.locate_file('')) if d else sys.exit('hermes-agent is not installed in ' + sp)"
+# Confirm the package is installed in the resolved venv
+$(python -c "from hermes_constants import project_venv_dir, venv_bin_dir; print(venv_bin_dir(project_venv_dir('.')))")/python -I -c "import hermes_agent; print(hermes_agent.__file__)"
+```
+
+`-I` (isolated mode) ignores `PYTHONPATH` and the user site, and does not add the checkout root to `sys.path`. The metadata probe searches only the venv's `sysconfig.get_path('purelib')`, so checkout-local `hermes_agent.egg-info` (or a `.pth` that adds the checkout to `sys.path`) cannot satisfy it; the import probe still resolves `.pth`-based editable installs in the venv.
+
+On a PM-era install, verify the running copy through the launcher only and use the PM API for a dependency-environment check (see section D: `committed_venv()` / `project_python()`).
+
+Pass: the launcher in the affected shell runs the intended installation (the edited tree when the repair involved source edits), the original failing command now succeeds, and on a checkout with an in-tree venv the venv resolves to the correct directory and the package imports.
 
 Fail: check which venv directories exist and resolve manually.
 
@@ -424,4 +464,6 @@ Replace the hardcoded path in your script with a dynamic resolution: `from herme
 
 *Facts verified 2026-10-05 against upstream source at `5000e2993` (`pm/environments.py` — `project_python()` = `venv_python(selected_venv(root))`, `selected_venv()` = `_recorded_venv() or base_venv()`, `base_venv()` = `payload_venv() or project_venv_dir() or <root>/venv`, `venv_python()` documented as returning a path that may not exist, `committed_venv()` = `_recorded_venv() or payload_venv()`); the PM-era layout and `project_venv_dir()` in-tree order carry a 2026-09-29 check at the same revision (`hermes_constants.py`, `pyproject.toml` `requires-python` `>=3.11,<3.15`); earlier verification 2026-09-14 at `8aa219ef` (`hermes_constants.py`, `hermes_cli/gateway_service_unit.py`, `pyproject.toml`); the gateway-bypass citation moved to `gateway_service_unit.py` at `2f6170bf` (2026-09-22, drift #103) and again to `hermes_cli/gateway.py` at `5000e299` (2026-09-29, drift #123 — the service-PATH bypass retired); re-checked 2026-10-12 against upstream main (`53bc70c5`): the old service-unit module is gone and the builder lives in hermes_cli/gateway.py ("selected at boot, not persisted"); upstream issue tracker (#79542 closed, #76091 closed, #92376 unrelated to venv layout); live layouts on two hosts (mid-2026 observations): a Linux/WSL installer install (`venv/`, Python 3.11.15, pre-pm) and a Windows desktop-app install (`.venv/`, Python 3.13.14, uv 0.11.21); re-checked 2026-09-29 for PR #124: PM-era installs keep the dependency environment outside the checkout (locked Python 3.14.7) and remove a legacy in-tree venv once a generation is committed. The `project_python()` fallback was additionally confirmed by EXECUTION on 2026-10-05, not by reading alone: in a temp install root with no committed generation, `committed_venv()` returned `None` while `project_python()` returned `<root>/venv/bin/python`, which does not exist; with a generation recorded both returned the committed environment, and a malformed record raised `RuntimeError` from both. Verified 2026-10-13 on a PM-era macOS install: the still-owed update tail (`source-completion-pending` newer than the install stamp, capped retries with backoff in `hermes_cli/venv_sync.py`, `HERMES_DISABLE_LAZY_INSTALLS=1` escape hatch) and the stale-shim ABI mismatch (`No module named 'x._x'` from a 3.12 shim forced onto 3.14 site-packages; durable launcher bound to store Python). Staged-toolchain OS-floor note verified 2026-10-16 (macOS 12.7.6 host vs staged-node `minos 13.5` via `otool`/`sw_vers`; `--without` opt-out per the updater's own hint output, observed live 2026-10-16 — `opt out with hermes pm install --without cua-driver`; the earlier line-numbered `hermes_cli/update_cmd_maint.py` cite resolved only at `c3efbd9b73`, not the baseline pin, and was re-anchored 2026-10-17). Re-anchored 2026-10-17 against upstream `d97007c32` (baseline re-pin from `f97608f`): the gateway cite moved to the `_build_service_path_dirs` symbol form in `hermes_cli/gateway.py` (the plain-file cite initially failed the resolver there — the module is gone); venv resolver, PM-era, and staged-toolchain facts re-asserted unchanged (drift-fact table 10/10). Re-verify before reuse. PM-managed node warning re-verified 2026-11-06 (host-local, UTC+7) against upstream main at ab84eb7aa0cc (the then-current PM lock refresher in `pm/cli.py` read `installed_package` for node/npm; observed on a git install with system Node v24.13.1 via mise shims). Re-verified 2026-11-10 at `dcfbaf06`: `hermes_cli/venv_sync.py::check_runtime` skips a `.git` checkout whose install-stamp `updateMechanism` is not `self`, and `pm/install.py::drift()` returns `{}` when both facts files are absent, so this warning is not expected on every git install (the 2026-11-06 observation was a PM-managed git install); `pm/cli.py::_refresh_pnpm_lock` reads `installed_package("pnpm")`. Foreign-shim case verified 2026-11-09 on the same host by execution: mise Python 3.12 shim importing the git checkout, `pyproject.toml` marker `python_version >= '3.14'` on snowballstemmer==3.1.1, unconditional import at tools/tool_search_catalog.py:15; attribution corrected 2026-11-09: this is a local PATH/install collision, not an upstream installer or update bug; #97340 (managed update venv sync) is adjacent only and requires a Hermes-managed launcher reproduction; #147946's guarded-stem description does not match `rc.1-v0.22.5` (unconditional import yields `ModuleNotFoundError`). Re-verified 2026-11-10 against upstream `dcfbaf06d708` (baseline re-pin): the node-warning source is `hermes_cli/venv_sync.py::check_runtime` (verdict built from `pm.activate()` → `pm/install.py::check`, `_installed_location` over lockfile packages); the renamed `pm/cli.py::_refresh_pnpm_lock` reads `installed_package("pnpm")` and refreshes the pnpm lock only. Re-verified 2026-11-11 against upstream `dcfbaf06` and `docs/agent/deep-ops.md`: staged Node recovery uses a hand-set `pm/lock.json` pin (the lock bump hashes all targets and can fail on a missing Termux archive), then clears the completion pending/attempts markers before one uninterrupted `hermes` run; CUA-driver wording re-checked 2026-11-19 at `dcfbaf06` (`pm/defaults.py`, `website/docs/user-guide/features/computer-use.md`): default PM package, opt-out via `--without cua-driver`, not an install recommendation. Re-verify before reuse.*
 
-*Facts re-verified 2026-12-03 against upstream source at `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: the node-pin repair sequence was re-checked on a macOS 12.7.6 Intel host; `hermes pm lock --bump` can hang there, and `--without` cannot be combined with package names. The corrected sequence is recorded in `diagnosing-update`.*
+*Facts re-verified 2026-12-03 against upstream source at `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: the node-pin repair sequence was re-checked on a macOS 12.7.6 Intel host; `hermes pm lock --bump` can hang there, and `--without` cannot be combined with package names. The corrected sequence is recorded in `diagnosing-update`. Running-copy resolution added 2026-12-20 against the live macOS install (Hermes v0.23.2+63.gd61cb27, upstream 6d43c91c): a zsh function shadowed the PATH shim, and the launcher's `sys.path.insert(0, <checkout>)` made a direct in-tree venv import resolve `$HERMES_HOME/installs/<key>/environments/<id>/workspace/hermes_cli` instead of the checkout the launcher runs.*
+
+*Facts re-verified 2026-12-23 against upstream source at `e4ff9836`: the shell-shadowing check runs `type -a hermes` in the affected interactive shell, since interactive non-login shells load rc files too; a fresh-process check must match the affected shell's login mode and startup flags (`bash -ic` vs `bash -lic`, `zsh -ic` vs `zsh -lic`; `--norc`/`--noprofile`/`--no-rcs` skip the default rc files), and `type -a hermes` in that shell stays authoritative.*
