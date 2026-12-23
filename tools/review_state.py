@@ -630,6 +630,30 @@ def greptile_state(data: dict) -> dict:
     }
 
 
+def _latest_refusal(comments: list[dict]) -> tuple[datetime | None, datetime | None]:
+    """Return the newest CodeRabbit notice time and its buffered reset."""
+    latest: tuple[datetime, datetime] | None = None
+    for comment in comments:
+        body = comment["body"] or ""
+        rate = RATE_RE.search(body)
+        if not rate:
+            continue
+        stamp = datetime.fromisoformat(comment["created"].replace("Z", "+00:00"))
+        # CodeRabbit can prepend a new warning to a previous review summary.
+        # A dedicated refusal keeps its creation time even if edited later.
+        text = _unquoted(body)
+        if CR_SUMMARY_MARK in text and CR_REPLY_MARK not in text:
+            updated = _ts(comment.get("updated"))
+            if updated and updated > stamp:
+                stamp = updated
+        minutes = int(rate.group(1)) * (60 if rate.group(2).lower().startswith("hour") else 1)
+        # GitHub timestamps have second precision. In a tie, wait longer.
+        window = (stamp, stamp + timedelta(minutes=minutes + 2))
+        if latest is None or window > latest:
+            latest = window
+    return latest or (None, None)
+
+
 def coderabbit_state(data: dict, now: datetime) -> dict:
     rows = [r for r in data["reviews"] if _login(r["user"]) == CODERABBIT_LOGIN]
     on_head = [
@@ -678,23 +702,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         # The immutable creation time: an in-place edit must not refresh a
         # stale summary past the head's check start.
         up_to_created = chosen[0]["created"]
-    # A later chat reply must not erase a rate-limit refusal: read the newest
-    # rate-limit notice on its own, and measure its reset from the immutable
-    # created time (an edit must not move the retry time).
-    reset = None
-    refused_at = None
-    for c in sorted(comments, key=lambda c: c["created"], reverse=True):
-        rate = RATE_RE.search(c["body"] or "")
-        if not rate:
-            continue
-        amount = int(rate.group(1))
-        unit = rate.group(2).lower()
-        stamp = datetime.fromisoformat(c["created"].replace("Z", "+00:00"))
-        refused_at = stamp.isoformat().replace("+00:00", "Z")
-        reset = stamp + timedelta(
-            minutes=amount, seconds=120
-        ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
-        break
+    refused_at, reset = _latest_refusal(comments)
     check_summary = (check.get("summary") or "").strip() if check else ""
     check_noop = bool(
         check
@@ -782,7 +790,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         "bound": bound or None,
         "open": len(open_threads),
         "reset": reset.isoformat().replace("+00:00", "Z") if reset else None,
-        "refused_at": refused_at,
+        "refused_at": refused_at.isoformat().replace("+00:00", "Z") if refused_at else None,
         "served": check_ok,
     }
 
@@ -2565,6 +2573,74 @@ def _selftest() -> int:
         }
 
     eval_now = datetime(2026, 12, 19, 2, 40, tzinfo=timezone.utc)
+    # PR #567: the bot added the notice to a summary from a previous head.
+    summary_tag = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"
+    notice = "**Next included review available in 32 minutes.**"
+    edited_summary = {
+        "user": CODERABBIT_LOGIN,
+        "created": "2026-12-23T09:41:20Z",
+        "updated": "2026-12-23T10:01:29Z",
+        "body": f"{summary_tag}\n> {notice}",
+    }
+    request = {
+        "user": "iap",
+        "created": "2026-12-23T10:01:19Z",
+        "body": "@coderabbitai review",
+    }
+    before_reset = datetime.fromisoformat("2026-12-23T10:35:28+00:00")
+    at_reset = before_reset + timedelta(seconds=1)
+    with_edit = gate_data("success", comments=[edited_summary, request])
+    limited = coderabbit_state(with_edit, before_reset)
+    case(
+        "an in-place refusal uses the summary edit for both timestamps",
+        (limited["refused_at"], limited["reset"]),
+        ("2026-12-23T10:01:29Z", "2026-12-23T10:35:29Z"),
+    )
+    case(
+        "wait through the full buffer on an edited summary",
+        evaluate(with_edit, before_reset)["action"],
+        "WAIT_UNTIL 2026-12-23T10:35:29Z",
+    )
+    case(
+        "a refusal added after the request permits one retry at reset",
+        evaluate(with_edit, at_reset)["action"],
+        "TRIGGER_CODERABBIT_ONCE",
+    )
+    dedicated = {**edited_summary, "body": notice}
+    plain = coderabbit_state(gate_data("success", comments=[dedicated]), before_reset)
+    case(
+        "edits to dedicated refusals preserve the original window",
+        (plain["refused_at"], plain["reset"]),
+        ("2026-12-23T09:41:20Z", "2026-12-23T10:15:20Z"),
+    )
+    other = {
+        **dedicated,
+        "created": "2026-12-23T09:58:00Z",
+        "updated": "2026-12-23T10:05:00Z",
+    }
+    for notices in ([other, edited_summary], [edited_summary, other]):
+        case(
+            "the newest notice wins regardless of comment creation or input order",
+            coderabbit_state(gate_data("success", comments=notices), before_reset)["reset"],
+            "2026-12-23T10:35:29Z",
+        )
+    same_time = {
+        **dedicated,
+        "created": edited_summary["updated"],
+        "body": "Next included review available in 1 hour.",
+    }
+    tied = gate_data("success", comments=[edited_summary, same_time])
+    case(
+        "same-second notices choose the longer wait",
+        coderabbit_state(tied, before_reset)["reset"],
+        "2026-12-23T11:03:29Z",
+    )
+    quoted = {**dedicated, "body": f"> {summary_tag}\n{notice}"}
+    case(
+        "a quoted summary tag does not promote a dedicated refusal",
+        evaluate(gate_data("success", comments=[quoted, request]), at_reset)["action"],
+        "WAIT_CODERABBIT",
+    )
     base_gate = gate_data("success")
     empty_check_ledger = ledger_rows(
         evaluate(

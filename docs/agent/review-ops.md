@@ -333,8 +333,13 @@ credit. The requester's CODEOWNER status is an identity, not a queue slot.
 A trigger over the cap is answered with "Next included review available in N
 minutes". The window rolls, so N changes per attempt.
 
-1. `reset_at = reply.created_at + N minutes + 2 minutes`, recorded in UTC.
-   The relative string is not a record.
+1. Record `reset_at` in UTC by adding the stated wait and a two-minute buffer
+   to the newest notice time. For a dedicated refusal, use `created_at` even
+   if the reply is edited later. CodeRabbit can also add the warning to an
+   existing summary marked `summarize by coderabbit.ai`. For that summary,
+   use `updated_at` if later than `created_at`. Compare notices by these
+   times, since an older comment can carry the newest warning. This rule
+   affects retry timing only. Review evidence still follows [head binding](#head-binding-per-bot).
 2. No trigger before `reset_at`: one inside the window posts another limit
    comment and no review.
 3. At `reset_at`, retry once, and only if the head is still settled. A
