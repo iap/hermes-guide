@@ -678,30 +678,29 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         # The immutable creation time: an in-place edit must not refresh a
         # stale summary past the head's check start.
         up_to_created = chosen[0]["created"]
-    # A later chat reply must not erase a rate-limit refusal: read the newest
-    # rate-limit notice on its own. A dedicated refusal reply is measured from
-    # its immutable created time (an edit must not move the window). When
-    # CodeRabbit injects the notice into its existing summary comment by
-    # editing it in place, created_at is the earlier review and updated_at is
-    # when the notice appeared, so use updated_at for a summary comment.
-    reset = None
-    refused_at = None
-    for c in sorted(comments, key=lambda c: c["created"], reverse=True):
+    # CodeRabbit may add a new notice to an older summary. Rank by notice
+    # time, keeping the later reset in a same-second tie.
+    latest: tuple[datetime, datetime] | None = None
+    for c in comments:
         body = c["body"] or ""
-        rate = RATE_RE.search(body)
+        # CodeRabbit formats its own summary warning as a blockquote. In an
+        # auto-generated chat reply, only the reply's own words are evidence.
+        text = _unquoted(body)
+        reply = CR_REPLY_MARK in text
+        rate = RATE_RE.search(text if reply else body)
         if not rate:
             continue
-        amount = int(rate.group(1))
-        unit = rate.group(2).lower()
-        notice = c["created"]
-        if CR_SUMMARY_MARK in body and c.get("updated"):
-            notice = max(notice, c["updated"])
-        stamp = datetime.fromisoformat(notice.replace("Z", "+00:00"))
-        refused_at = stamp.isoformat().replace("+00:00", "Z")
-        reset = stamp + timedelta(
-            minutes=amount, seconds=120
-        ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
-        break
+        stamp = datetime.fromisoformat(c["created"].replace("Z", "+00:00"))
+        if not reply and CR_SUMMARY_MARK in text:
+            updated = _ts(c.get("updated"))
+            if updated and updated > stamp:
+                stamp = updated
+        minutes = int(rate.group(1)) * (60 if rate.group(2).lower().startswith("hour") else 1)
+        window = (stamp, stamp + timedelta(minutes=minutes + 2))
+        if latest is None or window > latest:
+            latest = window
+    refused_at = latest[0].isoformat().replace("+00:00", "Z") if latest else None
+    reset = latest[1] if latest else None
     check_summary = (check.get("summary") or "").strip() if check else ""
     check_noop = bool(
         check
@@ -2738,6 +2737,30 @@ def _selftest() -> int:
         )["action"],
         "WAIT_UNTIL 2026-12-19T02:34:00Z",
     )
+    between = {
+        **refused[1],
+        "created": "2026-12-19T01:59:55Z",
+        "updated": "2026-12-19T02:05:00Z",
+        "body": "**Next included review available in 2 minutes.**",
+    }
+    for i, notices in enumerate(([between, inplace_refused[1]], [inplace_refused[1], between])):
+        case(
+            f"newest notice wins across summary edits and replies (order {i + 1})",
+            evaluate(
+                gate_data("success", comments=[inplace_refused[0], *notices]),
+                datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
+            )["action"],
+            "WAIT_UNTIL 2026-12-19T02:34:00Z",
+        )
+    simultaneous = {**between, "created": "2026-12-19T02:00:00Z"}
+    case(
+        "wait for the longer window when notices share a timestamp",
+        evaluate(
+            gate_data("success", comments=[*inplace_refused, simultaneous]),
+            datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
+        )["action"],
+        "WAIT_UNTIL 2026-12-19T02:34:00Z",
+    )
     case(
         "triggered no-op success check escalates",
         evaluate(
@@ -3169,6 +3192,43 @@ def _selftest() -> int:
             eval_now,
         )["action"],
         "TRIGGER_CODERABBIT_ONCE",
+    )
+    chat_quote = {
+        "user": CODERABBIT_LOGIN,
+        "created": "2026-12-19T02:01:00Z",
+        "updated": "2026-12-19T02:01:00Z",
+        "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+        "> **Next included review available in 2 minutes.**\n"
+        "That was the earlier notice.",
+    }
+    case(
+        "a quoted refusal in chat cannot authorize a duplicate trigger",
+        evaluate(gate_data("success", comments=[refused[0], chat_quote]), eval_now)["action"],
+        "WAIT_CODERABBIT",
+    )
+    case(
+        "a quoted refusal in chat cannot shorten a live window",
+        evaluate(
+            gate_data("success", comments=[*refused, chat_quote]),
+            datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
+        )["action"],
+        "WAIT_UNTIL 2026-12-19T02:32:10Z",
+    )
+    quoted_tag = {
+        **chat_quote,
+        "updated": "2026-12-19T02:07:00Z",
+        "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+        "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+        "> **Next included review available in 2 minutes.**\n"
+        "**Next included review available in 30 minutes.**",
+    }
+    case(
+        "a dedicated reply uses its own wait and creation time despite a quoted summary",
+        evaluate(
+            gate_data("success", comments=[refused[0], quoted_tag]),
+            datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
+        )["action"],
+        "WAIT_UNTIL 2026-12-19T02:33:00Z",
     )
     case(
         "edited older refusal does not authorize the current trigger",
