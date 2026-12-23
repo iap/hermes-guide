@@ -33,9 +33,12 @@ for the two-axis model and label ownership.
   for `install.ps1`. Keep Windows and WSL checks separate.
 - **NixOS WSL (Tier 1).** Use the standard
   [`install.sh` route](https://github.com/NousResearch/hermes-agent/blob/4616e518448c79ea162ebf652e6546025042a4d8/README.md#L37-L41)
-  inside WSL (`wsl -d nixos`). This install is mutable. Verify plugins in
-  the active Hermes home at `${HERMES_HOME:-$HOME/.hermes}/plugins/<name>/`.
-  Do not look for them in `/nix/store/`.
+  inside WSL (`wsl -d nixos`). This install is mutable. In the same shell,
+  run `hermes config path` for the active profile or
+  `hermes -p <profile> config path` for a named profile. Check for user
+  plugins under `plugins/` beside the returned `config.yaml`. The usual
+  unprofiled path is `${HERMES_HOME:-$HOME/.hermes}/plugins/<name>/`.
+  A selected profile can change that path. Do not look in `/nix/store/`.
 - **Nix bundle (Tier 2, best-effort).** The bundle in `/nix/store/` is
   immutable and uses `uv2nix` at build time only.
 - **POSIX (macOS/Linux).** Use the same `install.sh` route as WSL. See
