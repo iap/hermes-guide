@@ -583,15 +583,15 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     )
     # A no-op check that predates the current request is not the reply to it
     # (the request's own run may not be visible yet): keep waiting instead of
-    # escalating. Compare the check's completion with the newest trigger.
-    check_time = (
-        (_ts(check.get("completed")) or _ts(check.get("started"))) if check else None
-    )
+    # escalating. Compare the check's start with the newest CodeRabbit trigger
+    # (a /agentic_review for Qodo is not a CodeRabbit request); fail closed
+    # when the start time cannot establish the ordering.
+    check_time = _ts(check.get("started")) if check else None
     latest_trigger = max(
         (
             c
             for c in data["comments"]
-            if TRIGGER_RE.match(c["body"] or "") and _ts(c.get("created"))
+            if re.match(r"^@coderabbitai", c["body"] or "") and _ts(c.get("created"))
         ),
         key=lambda c: c["created"],
         default=None,
@@ -683,21 +683,23 @@ def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) ->
         return "MERGE_IF_AUTHORIZED"
     if cr["state"] == "rate-limited":
         return f"WAIT_UNTIL {cr['reset']}"
-    if cr["state"] in {"pending", "findings", "record-mismatch"}:
+    if cr["state"] in {"pending", "findings"}:
+        return "WAIT_CODERABBIT"
+    if cr_retry:
+        # One trigger per head; a request refused with a rate-limit reply is
+        # not a review, so exactly one retry is allowed after reset_at. This
+        # applies to a record mismatch too (e.g. an older no-op check that is
+        # not the reply to the refused request).
+        return "TRIGGER_CODERABBIT_ONCE"
+    if cr["state"] == "record-mismatch":
         return "WAIT_CODERABBIT"
     if cr["state"] == "check-noop":
         # A completed no-op check (review skipped, no reviewable files, rate
         # limit) is not a review. On an unqueued head it is the normal first
-        # state; after a refused trigger the single reset-timed retry still
-        # applies; otherwise a triggered no-op must surface for escalation.
-        if cr_retry:
-            return "TRIGGER_CODERABBIT_ONCE"
+        # state; after a trigger that it postdates it must surface for
+        # escalation.
         return "ESCALATE_CODERABBIT" if cr_trigger else "TRIGGER_CODERABBIT_ONCE"
     if cr_trigger:
-        # One trigger per head; a request refused with a rate-limit reply is
-        # not a review, so exactly one retry is allowed after reset_at.
-        if cr_retry:
-            return "TRIGGER_CODERABBIT_ONCE"
         return "WAIT_CODERABBIT"
     return "TRIGGER_CODERABBIT_ONCE"
 
@@ -1223,6 +1225,76 @@ def _selftest() -> int:
             now,
         )["state"],
         "check-noop",
+    )
+    case(
+        "a Qodo command does not mask a CodeRabbit no-op reply",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "/agentic_review",
+                    },
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:05:00Z",
+                        "completed": "2026-12-19T02:06:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "an in-flight no-op check that started before the trigger is not the reply",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T01:00:00Z",
+                        "completed": "2026-12-19T02:05:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "not-heard",
     )
     case(
         "an empty CodeRabbit check summary is not a review",
@@ -2057,6 +2129,7 @@ def _selftest() -> int:
         head_commit="2026-12-18T23:00:00Z",
         code_summary="Result: Success - Review completed",
         code_started="2026-12-19T01:00:00Z",
+        code_completed="2026-12-19T01:05:00Z",
     ):
         qodo_clean = [
             {
@@ -2085,6 +2158,7 @@ def _selftest() -> int:
                     "status": "completed",
                     "conclusion": code_check,
                     "started": code_started,
+                    "completed": code_completed,
                     "summary": code_summary,
                 },
                 {
@@ -2227,6 +2301,82 @@ def _selftest() -> int:
             eval_now,
         )["action"],
         "WAIT_CODERABBIT",
+    )
+    case(
+        "in-flight no-op check started before the trigger keeps waiting",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T01:00:00Z",
+                code_completed="2026-12-19T02:05:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "WAIT_CODERABBIT",
+    )
+    case(
+        "a later Qodo command does not mask a triggered no-op",
+        evaluate(
+            gate_data(
+                "success",
+                comments=[
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    },
+                    {
+                        "user": "iap",
+                        "created": "2026-12-19T02:10:00Z",
+                        "updated": "2026-12-19T02:10:00Z",
+                        "body": "/agentic_review",
+                    },
+                ],
+                code_check="success",
+                code_summary="Automatic reviews are disabled; review skipped",
+                code_started="2026-12-19T02:05:00Z",
+                code_completed="2026-12-19T02:06:00Z",
+            ),
+            eval_now,
+        )["action"],
+        "ESCALATE_CODERABBIT",
+    )
+    case(
+        "refused request with a head-bound row still retries after reset",
+        evaluate(
+            {
+                **gate_data(
+                    "success",
+                    comments=refused,
+                    code_check="success",
+                    code_summary="Automatic reviews are disabled; review skipped",
+                    code_started="2026-12-19T01:00:00Z",
+                    code_completed="2026-12-19T01:05:00Z",
+                ),
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+            },
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
     )
     case(
         "triggered no-op check with a head-bound COMMENTED row escalates",
