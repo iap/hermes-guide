@@ -1,14 +1,10 @@
 # AGENTS.md
 
-Always-on operating contract for AI agents working **in this repository**. Keep
-this file short: every coding turn pays its full cost via `CLAUDE.md` and Cursor
-rules. Deep ops live under [docs/agent/](docs/agent/README.md) — open the row
-that matches the task, not the whole of `deep-ops.md` or `review-ops.md`.
+Start with the matching row in the [agent task index](docs/agent/README.md).
+`CLAUDE.md` imports this file. Keep detailed procedures under `docs/agent/`.
 
-It is not a Hermes tutorial. Per-surface knowledge lives in `skills/`; the
-authoring standard lives in [CONTRIBUTING.md](CONTRIBUTING.md). Where those two
-disagree, CONTRIBUTING.md wins on **what to write** and this file wins on **how
-to work in the repo**.
+This file governs how to work in the repo. [CONTRIBUTING.md](CONTRIBUTING.md)
+owns what to write. Hermes troubleshooting belongs in `skills/`.
 
 ## Identity and non-goals
 
@@ -50,38 +46,33 @@ Repo layout encyclopedia: [docs/agent/layout.md](docs/agent/layout.md).
 | Change | Touch |
 |---|---|
 | Upstream name/value drift | `constants.py` |
-| New or changed health surface | `checks.py` + `_CHECKS`, then skill text if users need a fix path |
-| How-to / troubleshooting | `skills/<name>/SKILL.md` + version bump + provenance footer |
-| Repo CI / guard / regression | `tools/check_*.py` or `tools/test_*.py`, wired into `reusable-ci.yml` when it must gate PRs |
+| New or changed health surface | `checks.py` + `_CHECKS`. For [scope changes](docs/agent/deep-ops.md#changing-a-diagnostic-scope), run `python tools/check_cli_surface.py --check-mirror` |
+| How-to / troubleshooting | `skills/<name>/SKILL.md` + version bump + provenance footer. [Check against the PR base](CONTRIBUTING.md#checking-skill-versions) |
+| Repo CI / guard / regression | Wire new `tools/check_*.py` and `tools/test_*.py` scripts into `reusable-ci.yml` |
 | Which gates run locally | `tools/check_gates.py` + `.pre-commit-config.yaml`. CI stays the authority |
 | Generated doc blocks | `tools/render_docs.py`, never by hand |
 | Agent deep-ops prose | `docs/agent/`, not a longer AGENTS.md |
 
 ## Run this before you claim done
 
+For a `SKILL.md` change, run `python tools/render_docs.py --write`,
+`python tools/check_skill_version_bump.py <fetched-base-ref>` and
+`python tools/check_skill_provenance.py`. Use the PR target, including the
+parent branch in a stack. Recheck after retargeting.
+
+Fetch tags for the changelog check. Run the full local checks for every change.
+
 ```bash
-python tools/check_gates.py          # hermetic tier — no network/Hermes; count via --list (three gates read the git index: test_skill_counts, check_doc_style, check_eol_contract; gen_changelog reads git tags; check_scope_enumeration is a pure ast plus file read)
+python tools/check_gates.py
 python -m py_compile __init__.py checks.py constants.py
-hermes plugins doctor . --ci         # needs a local Hermes; if it times out on a degraded host, record `not run` with cause
+hermes plugins doctor . --ci
 ```
 
-`python tools/check_gates.py --list` prints the tier and what it leaves to CI.
-Adding a skill or editing a `SKILL.md` also means:
-
-```bash
-python tools/render_docs.py --write  # refresh generated blocks (never hand-edit inside them)
-python tools/check_skill_version_bump.py origin/master
-python tools/check_skill_provenance.py
-```
-
-CI adds `tools/test_*.py`, citation integrity, install-scan parity, mypy, and bandit. Skip → say
-`not run` in the PR validation table. Full testing/security/git rules:
-[docs/agent/deep-ops.md](docs/agent/deep-ops.md).
-
-> [!NOTE]
-> Guards in `tools/` read *text*. Executable scripts in `skills/*/scripts/` need
-> behavioral coverage in `tools/test_*.py` — a green guard suite is not evidence
-> the script is correct.
+`python tools/check_gates.py --list` shows local coverage.
+If Hermes is missing or doctor times out, record
+`not run` with the cause. Follow the [testing requirements](docs/agent/deep-ops.md#testing-requirements)
+for regression tests and CI. Executable scripts in `skills/*/scripts/` need
+behavioral coverage in `tools/test_*.py` even when the text guards pass.
 
 ## Hard contracts (one line each)
 
@@ -97,13 +88,12 @@ CI adds `tools/test_*.py`, citation integrity, install-scan parity, mypy, and ba
 | `hermes guide --json` is one stdout document; no update notice; `/hermes-doctor` stays text | [deep-ops.md](docs/agent/deep-ops.md#the-hermes-guide---json-document-phase-4-contract) |
 | Hooks default to in-process `check_hooks_readonly()` (executes nothing); `--deep` runs `hermes hooks doctor`, which executes approved hooks once; `--fast` wins when both are given | [deep-ops.md](docs/agent/deep-ops.md#read-only-always) |
 | Review threads: enumerate `reviewThreads`, reply with evidence, then let the bot resolve (never resolve one yourself); `isOutdated` is not a fix | [review-ops.md](docs/agent/review-ops.md#reviewer-bot-threads) |
-| Reviewer order: Qodo and Greptile auto-review (never re-triggered per head); CodeRabbit on request by a CODEOWNER once they are clean — `@coderabbitai review` (incremental), one trigger per head, optional on WIP heads but required on the head being merged; a skipped check is not a review | [review-ops.md](docs/agent/review-ops.md#review-sequence) |
+| Qodo and Greptile auto-review. Use `/agentic_review` only if Qodo has never reviewed the PR. Never trigger Greptile manually. Once both are clean on this head, only a CODEOWNER requests `@coderabbitai review` (incremental, once per head, optional on WIP heads). A skipped check gives no verdict. | [Review sequence](docs/agent/review-ops.md#review-sequence) and [trigger gate](docs/agent/review-ops.md#trigger-gate-idempotent-head-bound--run-before-every-trigger) |
 | Tone / no emoji / no filler | [CONTRIBUTING.md#tone](CONTRIBUTING.md#tone), `check_doc_style.py` |
 
-Never `git add -A`. Stage named paths. Platform facts: three claim tiers
-(shared / cross-platform prose / platform-owned); WSL is its own class — see
-[deep-ops.md](docs/agent/deep-ops.md#multi-environment-maintenance). Name the verifying
-host in the PR Environment block.
+Stage named paths only. Never use `git add -A` or `git add .`.
+[Inspect the staged diff for secrets](docs/agent/deep-ops.md#security-guidelines)
+and [verify commit signatures](docs/agent/deep-ops.md#commit-signing).
 
 ## Traps
 
@@ -137,12 +127,10 @@ host in the PR Environment block.
 > `diagnosing-path` has the resolution order and the cross-platform patterns.
 
 > [!NOTE]
-> **An untracked `skills/<name>/` fails the pre-commit hook.** The gates read the
-> working tree, so a new skill directory that is not yet staged breaks the count
-> and routing gates on every commit. Staging does not fix that: add the
-> README-table, issue-template and routing entries (and extend
-> `render_docs._WORDS` past thirty-two for a thirty-third skill), or
-> stash/remove the directory.
+> **New tap skills count even when unstaged.** Fix missing table, dropdown and
+> routing entries before committing. Staging changes style and EOL coverage.
+> See [skill authoring](CONTRIBUTING.md#adding-or-changing-a-skill) for the
+> inventory and renderer requirements.
 
 > [!TIP]
 > **Hermes configuration is YAML**, never JSON. And every diagnosis should end in a
@@ -156,130 +144,44 @@ host in the PR Environment block.
 
 ## Release flow (agent checklist)
 
-Releases ship via stacked PRs and tag-gated releases. Working checklist for any
-release-related change (the authoritative, always-current source is
-[CONTRIBUTING.md#cutting-a-release](CONTRIBUTING.md#cutting-a-release)):
+Follow [Cutting a release](CONTRIBUTING.md#cutting-a-release) for commands and stop conditions.
 
-1. **Confirm no skill version regressions** before the bump: `python
-   tools/check_skill_version_bump.py origin/master` — 0 failures. A downgraded
-   `SKILL.md` version is a bug, not a release note.
-   The version-bump PR also runs the release guard
-   (`python tools/check_no_active_release.py --version <proposed>`), which
-   **refuses the bump** while a release is active (newest tag within
-   `--window-hours`, default 48h, and not confirmed published - a tag whose
-   `gh release view` shows a published release permits the bump even inside the
-   window) or when the proposed version is already a git
-   tag (a redundant release). A `CHANGELOG.md` section for the new version is
-   required by design and is not a refusal signal.
-2. **Bump `plugin.yaml`, then sync the four derived sites** with `python
-   tools/sync_version.py --write` (`__init__.py`, the `SECURITY.md` policy
-   sentence + supported table, `pyproject.toml`; the consistency guard proves
-   all five agree), with the bump **uncommitted**.
-3. **Generate the section** in the same checkout: `python tools/gen_changelog.py
-   --upcoming`. Requires `git fetch --tags` — the tag half of the check is
-   invisible without tags.
-4. **Commit the bump and the section together**, then run `python
-   tools/check_gates.py` — all hermetic gates in `--list` must pass locally;
-   the gates it leaves to CI must pass in CI before merge.
-5. **Merge the PR, then check readiness on the merged master**:
-   `python tools/check_release_readiness.py`. It fails a dirty tree or a
-   non-`master` branch; when the `origin/master` fetch fails it reports sync as
-   an advisory, so confirm `HEAD == origin/master` by hand before tagging.
-6. **Audit the one drift direction the guard cannot see** (docs/agent/deep-ops.md,
-   "Values that drift go in `constants.py`"):
-   `git ls-tree -d --name-only <upstream-head>:plugins/` vs PLUGIN_SUBCATEGORY_DIRS.
-7. **Tag, verify, push, and re-pin**: create the tag annotated and signed —
-   `git tag -s v<plugin.yaml version> master` (local `tag.gpgsign true`
-   makes this the default; same SSH key as commit signing — if `git tag -s`
-   falls back to GPG or fails, configure `gpg.format=ssh` and
-   `user.signingkey` first). Then run
-   `git tag -v v<version> 1>/dev/null` (a fresh clone must point
-   `gpg.ssh.allowedSignersFile` at a local allowed-signers file - the
-   repository ships none) and confirm its first (stderr)
-   line starts with `Good "git" signature for` — stdout carries the tag
-   payload, so an unredirected check can show `object ...` even for a valid
-   tag. Then push `v<plugin.yaml version>` to master. Confirm the release
-   published (`gh release view v<version>`) before re-pinning the upstream
-   catalog entry (NousResearch/hermes-agent,
-   `plugin-catalog/hermes-guide.yaml`): sha = `git rev-parse v<version>^{commit}`,
-   version = tag without the `v`. Refresh an open pin PR rather than opening a
-   second one; run `python scripts/validate_plugin_catalog.py plugin-catalog` in
-   that clone, then re-run `python tools/check_release_readiness.py` here.
-8. **Verify the release**: `release.yml` fails closed unless the tag matches
-   plugin.yaml, the tagged commit is on master, every tag has a changelog
-   section, and the tag is annotated with a GitHub-verified signature (the
-   tag ruleset's required_signatures covers commits, not the tag object).
-   Confirm with
-   `gh release view v<version>` after creation.
-
-The full procedure, including readiness verdicts and the drift audit, is
-[CONTRIBUTING.md#cutting-a-release](CONTRIBUTING.md#cutting-a-release). Deep-ops
-reference material lives in docs/agent/deep-ops.md.
+1. Fetch tags and the PR base. Check skill versions and the active-release guard.
+2. Bump `plugin.yaml`, sync derived versions and generate the upcoming changelog
+   before committing both together. Pass local gates, CI and review before the
+   authorized merge.
+3. On clean, synced `master`, confirm a successful off-host `dogfood.yml` run
+   on the merged SHA. Check readiness and audit upstream plugin subcategories.
+4. With authorization, sign and verify the annotated tag, then push the tag.
+   Confirm publication before updating the catalog pin to the tagged commit.
+   Validate the catalog and recheck readiness.
 
 ## Dual-environment verification
 
-This repo is maintained from several hosts in parallel - native Windows, POSIX
-(macOS/Linux), and WSL, which is its own class (see
-[deep-ops.md](docs/agent/deep-ops.md#multi-environment-maintenance)). Verify
-every target a claim depends on independently:
-
-- **Windows** — standard installer (`curl | bash`), Tier 1 (supported).
-- **NixOS WSL** — standard installer in WSL, Tier 1 (supported). Nix bundle is
-  Tier 2 (best-effort), immutable, uses `uv2nix` for build-time only.
-- **POSIX (macOS/Linux)** — standard installer; the macOS Intel host runs the
-  plugin locally and the Ubuntu legs run in CI.
-
-Verify any cross-platform skill on every host class it claims. Document the
-verifying host in the PR Environment block. NixOS WSL standard install is
-mutable: the plugin is at `~/.hermes/plugins/<name>/` (NOT `/nix/store/`).
+Treat native Windows, POSIX and WSL as distinct. Apply the
+[three claim tiers](docs/agent/deep-ops.md#three-claim-tiers) and verify
+each platform claim on its target. Only change platform-owned code on its
+verifying host. Use [portable patterns](docs/agent/cross-platform.md) for shared code.
 
 ## Platform ownership and OS labels
 
-Every PR carries at least one OS label. The labels already exist:
-
-| Label | Meaning |
-|---|---|
-| `windows` | Verified on Windows 10/11 |
-| `macos` | Verified on macOS |
-| `linux` | Verified on native Linux |
-| `wsl` | Verified on WSL |
-| `macos-legacy` | Verified on legacy Intel macOS |
-| `cross-platform` | Affects more than one operating system |
-| `platform:windows-only` | Windows-only; must not touch POSIX paths |
-| `platform:posix-only` | POSIX-only; must not touch Windows paths |
-| `needs:os-verify` | Needs verification on another OS by another agent |
-
-Rules:
-
-1. **Never change code for an OS you cannot test.** On Windows do not edit
-   POSIX-only paths, shell scripts, or Unix permission logic; on POSIX do not
-   edit Windows path or `sys.platform` branches. Add `needs:os-verify`, name the
-   target host, and list the exact commands the receiver must run.
-2. **Use platform-agnostic patterns.** `pathlib.Path` or `os.path.join`;
-   `sys.platform == "win32"` for Windows; `subprocess.run([...])` without
-   `shell=True`; `*.sh text eol=lf` in `.gitattributes`; `os.makedirs(...,
-   exist_ok=True)` before nested writes.
-3. **Verify on your host, then hand off.** CI covers Ubuntu and Windows; WSL
-   work is checked with `wsl -d nixos`. A change that cannot be checked on a
-   target OS is not done — mark it and request the missing host.
-4. **Handoff is explicit.** The sender documents changed files, target OS,
-   commands, and assumptions. The receiver runs them, replaces
-   `needs:os-verify` with its OS label, and comments confirmation.
-
-Common pitfalls: `python3` is often absent on Windows; CRLF breaks `.sh`;
-MSYS `/c/Users/...` paths do not work with native Windows tools; Node is
-`<entry>/bin/node` on POSIX but `<entry>/node.exe` on Windows; PM-era facts
-live in `installs/<key>/facts.json`, not the legacy `tools/facts.json`.
+Every PR needs an OS label and named host evidence. For missing verification,
+[hand off](docs/agent/deep-ops.md#os-labels-environment-and-assist-axes)
+with `needs:os-verify` and one `assist:*` request per target. A passing host
+clears only its request. Keep `needs:os-verify` until the last one passes.
 
 ## Before you finish
 
-State plainly what you checked, what passed, and what you skipped. A validation
-table with honest `not run` entries is accepted; a claim that outruns the evidence
-is not — `validate-claim.yml` re-runs the hermetic gates against your PR head and
-fails the check if your table does not match reality.
+Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Report commands,
+counts, results and any `not run` checks with reasons. `validate-claim.yml`
+checks recognized pass claims against the hermetic rerun. Review counts
+and host evidence yourself.
 
 ## Pre-merge cross-check (MANDATORY)
 
-**NEVER merge on green CI alone.** Follow the complete procedure in [docs/agent/review-ops.md#pre-merge-cross-check](docs/agent/review-ops.md#pre-merge-cross-check).
-
-Key points: Qodo and Greptile are automatic — post `/agentic_review` only when Qodo has never reviewed the PR, never per head, and never trigger Greptile manually; after the automatic findings are resolved, a CODEOWNER may request CodeRabbit with `@coderabbitai review` (incremental; optional on WIP heads, required on the head to be merged) and repeats per head until its check completes clean, never resolving threads manually. All required checks passing (not pending), Qodo and Greptile have no open findings on the current head, `mergeStateStatus: CLEAN`, explicit merge authorization recorded, fresh green CI on fixed head.
+**Never merge on green CI alone.** Run `python tools/review_state.py <PR>`
+and follow the [pre-merge cross-check](docs/agent/review-ops.md#pre-merge-cross-check).
+Require clean verdicts from all three reviewers on this head, no unresolved threads,
+all checks passing, `mergeStateStatus: CLEAN` and explicit merge authorization.
+Only use the [documented escalation procedure](docs/agent/review-ops.md#merge-stop-rule)
+for missing evidence. A silent reviewer is never a clean verdict.
