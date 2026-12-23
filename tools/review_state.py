@@ -54,6 +54,13 @@ RATE_RE = re.compile(
     re.I,
 )
 TRIGGER_RE = re.compile(r"^(@coderabbitai (?:full )?review|/agentic_review)(?:\s|$)")
+# Qodo's dismissal metadata line, e.g. `**Dismissed as** <code>False positive</code>`.
+# Anchored to its own line so a finding title containing "Dismissed as" is never
+# mistaken for the recorded reason.
+QODO_DISMISS_RE = re.compile(
+    r"^\s*(?:\*\*Dismissed as:?\*\*|Dismissed as)\s*:?\s*(?:<code>)?(.*?)(?:</code>|\r?\n|$)",
+    re.I | re.M,
+)
 CR_TRIGGER_RE = re.compile(r"^@coderabbitai (?:full )?review(?:\s|$)")
 NOOP_RE = re.compile(
     r"review (?:was )?skipped|rate.?limit|no (?:reviewable )?files", re.I
@@ -463,15 +470,54 @@ def _html_text(fragment: str) -> str:
 
 
 def _qodo_dismiss_reason(block: str) -> str | None:
-    """Dismissal reason Qodo recorded in a dismissed finding block, when present."""
-    match = re.search(
-        r"Dismissed as\s*\**\s*:?\s*(?:<code>)?(.*?)(?:</code>|</strong>|</b>|\n|$)",
-        block,
-        re.I,
-    )
+    """Dismissal reason Qodo recorded on its metadata line, when present."""
+    match = QODO_DISMISS_RE.search(block)
     if not match:
         return None
     return _html_text(match.group(1)) or None
+
+
+def _trigger_comments_on_head(data: dict, now: datetime) -> list[dict]:
+    """Trigger comments posted for the current head.
+
+    The PR timeline records when the head arrived on the PR: a trigger listed
+    before the head commit's PullRequestCommit node was meant for an earlier
+    head even when its timestamp is after the commit's committer date. Falls
+    back to the head boundary (earlier of the head commit committer date and
+    the earliest check-run start) when a timeline position is unknown.
+    """
+    head = data["head"]
+    checks_started = [
+        _ts(c.get("started")) for c in (data.get("checks") or []) if c.get("started")
+    ]
+    boundary_candidates = [
+        t for t in [_ts(data.get("head_commit")), *checks_started] if t
+    ]
+    boundary = min(boundary_candidates) if boundary_candidates else None
+    timeline = data.get("timeline") or []
+    head_arrival = None
+    for index, item in enumerate(timeline):
+        if item.get("kind") == "commit" and item.get("oid") == head:
+            head_arrival = index
+    comment_positions = {
+        item.get("id"): index
+        for index, item in enumerate(timeline)
+        if item.get("kind") == "comment" and item.get("id") is not None
+    }
+
+    def on_head(comment: dict) -> bool:
+        position = comment_positions.get(comment.get("id"))
+        if head_arrival is not None and position is not None:
+            return position > head_arrival
+        if boundary is None:
+            return True
+        return (_ts(comment["created"]) or now) >= boundary
+
+    return [
+        c
+        for c in data.get("comments", [])
+        if TRIGGER_RE.match(c["body"] or "") and on_head(c)
+    ]
 
 
 def _qodo_head(body: str | None) -> str | None:
@@ -668,7 +714,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     latest_trigger = max(
         (
             c
-            for c in data["comments"]
+            for c in _trigger_comments_on_head(data, now)
             if CR_TRIGGER_RE.match(c["body"] or "") and _ts(c.get("created"))
         ),
         key=lambda c: c["created"],
@@ -787,36 +833,7 @@ def next_action(states: list[dict], cr_trigger: bool, cr_retry: bool = False) ->
 def evaluate(data: dict, now: datetime) -> dict:
     head = data["head"]
     states = [qodo_state(data), greptile_state(data), coderabbit_state(data, now)]
-    checks_started = [_ts(c["started"]) for c in data["checks"] if c.get("started")]
-    boundary_candidates = [t for t in [ _ts(data.get("head_commit")), *checks_started ] if t]
-    # Earlier of the commit date and the first check-run; empty means fail closed.
-    boundary = min(boundary_candidates) if boundary_candidates else None
-    triggers = [c for c in data["comments"] if TRIGGER_RE.match(c["body"] or "")]
-    timeline = data.get("timeline") or []
-    head_arrival = None
-    for index, item in enumerate(timeline):
-        if item.get("kind") == "commit" and item.get("oid") == head:
-            head_arrival = index
-    comment_positions = {
-        item.get("id"): index
-        for index, item in enumerate(timeline)
-        if item.get("kind") == "comment" and item.get("id") is not None
-    }
-
-    def _trigger_on_head(comment: dict) -> bool:
-        # The PR timeline records when the head actually arrived on the PR, so
-        # a request posted before the head's PullRequestCommit node was meant
-        # for an earlier head even when its timestamp is after the commit's
-        # committer date. Fall back to the timestamp boundary when either
-        # position is unknown.
-        position = comment_positions.get(comment.get("id"))
-        if head_arrival is not None and position is not None:
-            return position > head_arrival
-        if boundary is None:
-            return True
-        return (_ts(comment["created"]) or now) >= boundary
-
-    on_head_triggers = [c for c in triggers if _trigger_on_head(c)]
+    on_head_triggers = _trigger_comments_on_head(data, now)
     cr_triggers = [
         c for c in on_head_triggers if CR_TRIGGER_RE.match(c["body"] or "")
     ]
@@ -2410,6 +2427,30 @@ def _selftest() -> int:
         [{"title": "Handle foo before default", "reason": "False positive"}],
     )
     case("qodo dismissed title with inline code is clean", qodo_code_title["state"], "clean")
+    qodo_metadata_title = qodo_state(
+        {
+            "head": head,
+            "comments": [
+                {
+                    "user": QODO_LOGIN,
+                    "created": "2026-12-19T01:00:00Z",
+                    "updated": "2026-12-19T01:00:00Z",
+                    "body": "Review updated until commit 0123456\n\n"
+                    "<details>\n"
+                    "<summary>  1.  <s>Preserve Dismissed as metadata</s> "
+                    "<code>✗ Dismissed</code> <code>Requirement gap</code></summary>\n\n"
+                    "**Dismissed as** <code>False positive</code>\n"
+                    "</details>\n",
+                }
+            ],
+            "threads": [],
+        }
+    )
+    case(
+        "qodo dismissal reason is read from the metadata line, not the title",
+        qodo_metadata_title["dismissed"],
+        [{"title": "Preserve Dismissed as metadata", "reason": "False positive"}],
+    )
     case(
         "qodo quoted summary lines are ignored",
         qodo_state(
@@ -2849,6 +2890,91 @@ def _selftest() -> int:
             eval_now,
         )["action"],
         "ESCALATE_CODERABBIT",
+    )
+    case(
+        "earlier-head trigger does not suppress a no-op check without a start time",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:50:00Z",
+                        "body": "",
+                    }
+                ],
+                "comments": [
+                    {
+                        "id": 9009,
+                        "user": "iap",
+                        "created": "2026-12-19T02:00:00Z",
+                        "updated": "2026-12-19T02:00:00Z",
+                        "body": "@coderabbitai review",
+                    }
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "coderabbitai",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": None,
+                        "completed": "2026-12-19T02:06:00Z",
+                        "summary": "Automatic reviews are disabled; review skipped",
+                    }
+                ],
+                "threads": [],
+                "head_commit": "2026-12-19T01:50:00Z",
+                "timeline": [
+                    {"kind": "comment", "id": 9009},
+                    {"kind": "commit", "oid": head},
+                ],
+            },
+            now,
+        )["state"],
+        "check-noop",
+    )
+    case(
+        "earlier-head trigger does not hide the first request on a no-op head",
+        evaluate(
+            {
+                **gate_data(
+                    "success",
+                    head_commit="2026-12-19T01:50:00Z",
+                    comments=[
+                        {
+                            "id": 9009,
+                            "user": "iap",
+                            "created": "2026-12-19T02:00:00Z",
+                            "updated": "2026-12-19T02:00:00Z",
+                            "body": "@coderabbitai review",
+                        }
+                    ],
+                    code_check="success",
+                    code_summary="Automatic reviews are disabled; review skipped",
+                    code_started=None,
+                    code_completed="2026-12-19T02:06:00Z",
+                    timeline=[
+                        {"kind": "comment", "id": 9009},
+                        {"kind": "commit", "oid": head},
+                    ],
+                ),
+                "reviews": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "state": "COMMENTED",
+                        "commit": head,
+                        "submitted": "2026-12-19T01:55:00Z",
+                        "body": "",
+                    }
+                ],
+            },
+            eval_now,
+        )["action"],
+        "TRIGGER_CODERABBIT_ONCE",
     )
     case(
         "qodo dismissed finding does not hide an unresolved GitHub thread",

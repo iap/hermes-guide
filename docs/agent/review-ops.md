@@ -123,7 +123,10 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    timeline has no position for the comment, it falls back to the head
    boundary (the earlier of the head commit's committer date and the
    earliest check-run on the head SHA); verify a trigger's ownership
-   against PR history when the timestamp alone is ambiguous. Require that
+   against PR history when the timestamp alone is ambiguous. The same
+   on-head trigger set decides whether a no-op CodeRabbit check counts as
+   the reply to a request on this head (an earlier head's trigger never
+   suppresses that). Require that
    the comment body starts with the command and that a matching review or
    check-run record exists before classifying a trigger as accepted. Check
    issue comments before any manual trigger:
