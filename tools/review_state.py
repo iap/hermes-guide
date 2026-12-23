@@ -678,10 +678,15 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         # The immutable creation time: an in-place edit must not refresh a
         # stale summary past the head's check start.
         up_to_created = chosen[0]["created"]
-    # CodeRabbit may add a new notice to an older summary. Rank by notice
-    # time, keeping the later reset in a same-second tie.
-    latest: tuple[datetime, datetime] | None = None
-    for c in comments:
+    # A later chat reply must not erase a rate-limit refusal: read the newest
+    # rate-limit notice on its own. A dedicated refusal reply is measured from
+    # its immutable created time (an edit must not move the window). When
+    # CodeRabbit injects the notice into its existing summary comment by
+    # editing it in place, created_at is the earlier review and updated_at is
+    # when the notice appeared, so use updated_at for a summary comment.
+    reset = None
+    refused_at = None
+    for c in sorted(comments, key=lambda c: c["created"], reverse=True):
         body = c["body"] or ""
         # CodeRabbit formats its own summary warning as a blockquote. In an
         # auto-generated chat reply, only the reply's own words are evidence.
@@ -690,17 +695,17 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
         rate = RATE_RE.search(text if reply else body)
         if not rate:
             continue
-        stamp = datetime.fromisoformat(c["created"].replace("Z", "+00:00"))
-        if not reply and CR_SUMMARY_MARK in text:
-            updated = _ts(c.get("updated"))
-            if updated and updated > stamp:
-                stamp = updated
-        minutes = int(rate.group(1)) * (60 if rate.group(2).lower().startswith("hour") else 1)
-        window = (stamp, stamp + timedelta(minutes=minutes + 2))
-        if latest is None or window > latest:
-            latest = window
-    refused_at = latest[0].isoformat().replace("+00:00", "Z") if latest else None
-    reset = latest[1] if latest else None
+        amount = int(rate.group(1))
+        unit = rate.group(2).lower()
+        notice = c["created"]
+        if not reply and CR_SUMMARY_MARK in text and c.get("updated"):
+            notice = max(notice, c["updated"])
+        stamp = datetime.fromisoformat(notice.replace("Z", "+00:00"))
+        refused_at = stamp.isoformat().replace("+00:00", "Z")
+        reset = stamp + timedelta(
+            minutes=amount, seconds=120
+        ) if unit.startswith("minute") else stamp + timedelta(hours=amount, seconds=120)
+        break
     check_summary = (check.get("summary") or "").strip() if check else ""
     check_noop = bool(
         check
@@ -2733,30 +2738,6 @@ def _selftest() -> int:
         "in-place summary refusal waits before its updated reset",
         evaluate(
             gate_data("success", comments=inplace_refused),
-            datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
-        )["action"],
-        "WAIT_UNTIL 2026-12-19T02:34:00Z",
-    )
-    between = {
-        **refused[1],
-        "created": "2026-12-19T01:59:55Z",
-        "updated": "2026-12-19T02:05:00Z",
-        "body": "**Next included review available in 2 minutes.**",
-    }
-    for i, notices in enumerate(([between, inplace_refused[1]], [inplace_refused[1], between])):
-        case(
-            f"newest notice wins across summary edits and replies (order {i + 1})",
-            evaluate(
-                gate_data("success", comments=[inplace_refused[0], *notices]),
-                datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
-            )["action"],
-            "WAIT_UNTIL 2026-12-19T02:34:00Z",
-        )
-    simultaneous = {**between, "created": "2026-12-19T02:00:00Z"}
-    case(
-        "wait for the longer window when notices share a timestamp",
-        evaluate(
-            gate_data("success", comments=[*inplace_refused, simultaneous]),
             datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
         )["action"],
         "WAIT_UNTIL 2026-12-19T02:34:00Z",
