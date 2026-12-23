@@ -1,7 +1,7 @@
 ---
 name: diagnosing-path
 description: "Diagnose Hermes Agent path issues — the dual-venv layout (.venv/venv), how to detect which venv is active, the canonical resolution order, and best practices for code, scripts, and documentation that reference paths, including the PM-era no-in-tree-venv case."
-version: 1.6.3
+version: 1.6.4
 metadata:
   hermes:
     tags: [hermes, path, venv, python, troubleshooting, guide]
@@ -272,7 +272,7 @@ Symptom: you edit a module in the tree `which hermes` resolves to, open a new te
 
 Cause: the PATH lookup is not the launch path. Two independent traps:
 
-1. **A shell function shadows the binary.** `hermes () { "$HOME/.hermes/hermes-agent/.hermes/bin/hermes" "$@" }` in the rc file wins over every PATH entry, and `command -v hermes` then prints just `hermes`. Run `type -a hermes` in the same interactive shell where Hermes misbehaves: interactive shells load functions from their own rc files (Bash `~/.bashrc` for non-login interactive, `~/.bash_profile` for login; zsh `~/.zshrc` for both), so the shell that owns the function is the one that lists it. A non-login interactive shell can load functions too; only non-interactive shells skip rc files.
+1. **A shell function shadows the binary.** `hermes () { "$HOME/.hermes/hermes-agent/.hermes/bin/hermes" "$@" }` in the rc file wins over every PATH entry, and `command -v hermes` then prints just `hermes`. Run `type -a hermes` in the same interactive shell where Hermes misbehaves: interactive shells load functions from their own rc files (Bash `~/.bashrc` for non-login interactive, `~/.bash_profile` for login; zsh `~/.zshrc` for both), so the shell that owns the function is the one that lists it. A non-login interactive shell can load functions too; only non-interactive shells skip rc files by default, and interactive shells can skip them with startup flags as well (Bash `--norc`/`--noprofile`, zsh `-f`/`--no-rcs`), so match the affected shell's startup flags as well as its login mode. `type -a hermes` in the affected shell stays authoritative.
 2. **The launcher and a directly invoked venv python resolve different copies.** The generated launcher starts with `sys.path.insert(0, '<install-dir>')`, while `<install-dir>/.venv/bin/python -c "import hermes_cli"` can resolve `$HERMES_HOME/installs/<key>/environments/<id>/workspace/hermes_cli` instead, through the venv's bootstrap. Same venv, two different `hermes_cli` copies.
 
 Diagnosis -- ask the launcher, not the venv:
@@ -451,4 +451,4 @@ Replace the hardcoded path in your script with a dynamic resolution: `from herme
 
 *Facts re-verified 2026-12-03 against upstream source at `30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`: the node-pin repair sequence was re-checked on a macOS 12.7.6 Intel host; `hermes pm lock --bump` can hang there, and `--without` cannot be combined with package names. The corrected sequence is recorded in `diagnosing-update`. Running-copy resolution added 2026-12-20 against the live macOS install (Hermes v0.23.2+63.gd61cb27, upstream 6d43c91c): a zsh function shadowed the PATH shim, and the launcher's `sys.path.insert(0, <checkout>)` made a direct in-tree venv import resolve `$HERMES_HOME/installs/<key>/environments/<id>/workspace/hermes_cli` instead of the checkout the launcher runs.*
 
-*Facts re-verified 2026-12-23 against upstream source at `e4ff9836`: the shell-shadowing check runs `type -a hermes` in the affected interactive shell, since interactive non-login shells load rc files too; a fresh-process check must match the affected shell's login mode (`bash -ic` vs `bash -lic`, `zsh -ic` vs `zsh -lic`), and `type -a hermes` in that shell stays authoritative.*
+*Facts re-verified 2026-12-23 against upstream source at `e4ff9836`: the shell-shadowing check runs `type -a hermes` in the affected interactive shell, since interactive non-login shells load rc files too; a fresh-process check must match the affected shell's login mode and startup flags (`bash -ic` vs `bash -lic`, `zsh -ic` vs `zsh -lic`; `--norc`/`--noprofile`/`--no-rcs` skip the default rc files), and `type -a hermes` in that shell stays authoritative.*
