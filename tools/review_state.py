@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 QODO_LOGIN = "qodo-code-review"
 GREPTILE_LOGIN = "greptile-apps"
 CODERABBIT_LOGIN = "coderabbitai"
+CODERABBIT_CHECK_APP = "coderabbitai"
 
 QODO_HEAD_RE = re.compile(r"review updated until commit\s*(?:<a[^>]*>)?([0-9a-f]{7,40})", re.I)
 CR_UP_TO_RE = re.compile(r"up to `?([0-9a-f]{4,40})`?", re.I)
@@ -383,11 +384,16 @@ def _head_bound(bound: str | None, head: str) -> bool:
     return bool(bound) and head.startswith(bound or "")
 
 
-def _latest_check(checks: list[dict], name: str) -> dict | None:
+def _latest_check(
+    checks: list[dict], name: str, app: str | None = None
+) -> dict | None:
     # Keep queued runs (started_at is null until they begin) so a newer queued
     # rerun supersedes an older success on the same head; run ids increase with
-    # creation, so they order runs even when started is missing.
+    # creation, so they order runs even when started is missing. When app is
+    # given, only check runs published by that GitHub App count.
     runs = [c for c in checks if c["name"] == name]
+    if app is not None:
+        runs = [c for c in runs if c.get("app") == app]
     return max(runs, key=lambda c: (c.get("id") or 0, c.get("started") or "")) if runs else None
 
 
@@ -492,7 +498,7 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
     open_threads = [
         t for t in data["threads"] if _login(t["author"]) == CODERABBIT_LOGIN and not t["resolved"]
     ]
-    check = _latest_check(data["checks"], "CodeRabbit")
+    check = _latest_check(data["checks"], "CodeRabbit", app=CODERABBIT_CHECK_APP)
     comments = [c for c in data["comments"] if _login(c["user"]) == CODERABBIT_LOGIN]
     # The summary comment carries the head it reviewed: the full source sha in
     # its coverage marker, else `up to <short sha>` (only when the full marker
@@ -510,19 +516,19 @@ def coderabbit_state(data: dict, now: datetime) -> dict:
             return ("up to", ups[-1])
         return None
 
-    marked: list[tuple[dict, tuple[str, str]]] = []
+    # Only a review summary is evidence, never an auto-generated reply: a
+    # qualifying summary is a non-reply comment carrying either CodeRabbit's
+    # summary tag or the full sourceCommitId marker (an untagged full marker
+    # competes with tagged summaries; a tagged summary may use `up to`).
+    summaries: list[tuple[dict, tuple[str, str]]] = []
     for c in comments:
+        text = _unquoted(c["body"])
+        if CR_REPLY_MARK in text:
+            continue
         m = marker(c["body"])
-        if m:
-            marked.append((c, m))
-    summaries = [
-        (c, m) for c, m in marked if CR_SUMMARY_MARK in (c["body"] or "")
-    ]
-    non_replies = [
-        (c, m) for c, m in marked if CR_REPLY_MARK not in (c["body"] or "")
-    ]
-    pool = summaries or non_replies or marked
-    chosen = max(pool, key=lambda cm: cm[0]["updated"]) if pool else None
+        if m and (CR_SUMMARY_MARK in text or m[0] == "full"):
+            summaries.append((c, m))
+    chosen = max(summaries, key=lambda cm: cm[0]["updated"]) if summaries else None
     up_to = None
     up_to_created = None
     if chosen:
@@ -824,6 +830,7 @@ def _selftest() -> int:
                 "checks": [
                     {
                         "name": "CodeRabbit",
+                        "app": "coderabbitai",
                         "status": "completed",
                         "conclusion": "skipped",
                         "started": "2026-12-19T01:00:00Z",
@@ -913,6 +920,7 @@ def _selftest() -> int:
     ok_check = [
         {
             "name": "CodeRabbit",
+            "app": "coderabbitai",
             "status": "completed",
             "conclusion": "success",
             "started": "2026-12-19T02:00:00Z",
@@ -995,7 +1003,8 @@ def _selftest() -> int:
                         "user": CODERABBIT_LOGIN,
                         "created": "2026-12-19T02:30:00Z",
                         "updated": "2026-12-19T02:30:00Z",
-                        "body": "Security architecture risk: Low · up to 012345 · Partial coverage",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "Security architecture risk: Low · up to 012345 · Partial coverage",
                     }
                 ],
                 "checks": ok_check,
@@ -1016,7 +1025,8 @@ def _selftest() -> int:
                         "user": CODERABBIT_LOGIN,
                         "created": "2026-12-19T01:00:00Z",
                         "updated": "2026-12-19T01:00:00Z",
-                        "body": "up to `fedcba98`",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `fedcba98`",
                     }
                 ],
                 "checks": ok_check,
@@ -1037,7 +1047,8 @@ def _selftest() -> int:
                         "user": CODERABBIT_LOGIN,
                         "created": "2026-12-19T02:10:00Z",
                         "updated": "2026-12-19T02:10:00Z",
-                        "body": "up to `012345`",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `012345`",
                     },
                     {
                         "user": CODERABBIT_LOGIN,
@@ -1126,6 +1137,7 @@ def _selftest() -> int:
                 "checks": [
                     {
                         "name": "CodeRabbit",
+                        "app": "coderabbitai",
                         "status": "completed",
                         "conclusion": "success",
                         "started": "2026-12-19T02:00:00Z",
@@ -1149,7 +1161,8 @@ def _selftest() -> int:
                         "user": CODERABBIT_LOGIN,
                         "created": "2026-12-19T01:30:00Z",
                         "updated": "2026-12-19T01:30:00Z",
-                        "body": "up to `012345`",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `012345`",
                     }
                 ],
                 "checks": ok_check,
@@ -1158,6 +1171,97 @@ def _selftest() -> int:
             now,
         )["state"],
         "record-mismatch",
+    )
+    case(
+        "untagged full-marker summary competes with a tagged up-to summary",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T01:00:00Z",
+                        "updated": "2026-12-19T01:00:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "up to `fedcba98`",
+                    },
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    },
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "clean",
+    )
+    case(
+        "a reply with a full sourceCommitId marker is not evidence",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    }
+                ],
+                "checks": ok_check,
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "record-mismatch",
+    )
+    case(
+        "a CodeRabbit check from another app is ignored",
+        coderabbit_state(
+            {
+                "head": head,
+                "reviews": [],
+                "comments": [
+                    {
+                        "user": CODERABBIT_LOGIN,
+                        "created": "2026-12-19T02:30:00Z",
+                        "updated": "2026-12-19T02:30:00Z",
+                        "body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+                        "<!-- final_review_risk_coverage:"
+                        '{"sourceCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"coveredCommitId":"0123456789abcdef0123456789abcdef01234567",'
+                        '"kind":"reviewed"} -->',
+                    }
+                ],
+                "checks": [
+                    {
+                        "id": 1,
+                        "name": "CodeRabbit",
+                        "app": "github-actions",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started": "2026-12-19T02:00:00Z",
+                        "summary": "",
+                    }
+                ],
+                "threads": [],
+            },
+            now,
+        )["state"],
+        "not-heard",
     )
     case(
         "full sourceCommitId marker binds the summary to the head",
@@ -1772,6 +1876,7 @@ def _selftest() -> int:
                 },
                 {
                     "name": "CodeRabbit",
+                    "app": "coderabbitai",
                     "status": "completed",
                     "conclusion": code_check,
                     "started": "2026-12-19T01:00:00Z",

@@ -86,7 +86,7 @@ different surface, and each surface has a decoy.
 |---|---|---|
 | Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
 | Greptile | the `Greptile Review` check-run on the head commit (read from `commits/<head>/check-runs`; its summary names the files reviewed and comments added) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit, a comment's mutable `commit_id` |
-| CodeRabbit | the check-run conclusion (success, non-no-op) on the head and the newest CodeRabbit summary comment's full `sourceCommitId` (primary; an `up to` sha is a fallback only when the full marker is absent and must be created after the head's CodeRabbit check; auto-generated replies and chat replies are not summaries) | a `skipped` check, a no-op check summary, a rate-limit notice, a `DISMISSED` row |
+| CodeRabbit | the `CodeRabbit` check-run published by the `coderabbitai` app (conclusion `success`, non-no-op summary) on the head and the newest CodeRabbit summary comment's full `sourceCommitId` (primary; an `up to` sha is a fallback only on a tagged summary when the full marker is absent and must be created after the head's CodeRabbit check). A summary is a non-reply comment carrying the `summarize by coderabbit.ai` tag or a full `sourceCommitId` marker; auto-generated replies and chat replies are never evidence; summaries are selected newest by `updated_at` | a `skipped` check, a no-op check summary, a rate-limit notice, a `DISMISSED` row, a check from another app |
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
 
@@ -142,13 +142,15 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        gh api "repos/$REPO/pulls/<PR>/reviews?per_page=100" --paginate \
          --jq ".[] | select(.commit_id|startswith(\"$HEAD_SHA\")) | {user: .user.login, state, submitted_at}"
        gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" --paginate \
-         --jq ".check_runs[] | select(.name==\"CodeRabbit\") | {status, conclusion, started_at, completed_at, summary: .output.summary}"
+         --jq ".check_runs[] | select(.name==\"CodeRabbit\" and .app.slug==\"coderabbitai\") | {status, conclusion, started_at, completed_at, summary: .output.summary}"
        # CodeRabbit summary comments: a comment-only clean review has no
-       # review row, and its summary comment names the reviewed head via the
-       # full sourceCommitId marker or `up to <short sha>` (extracted from the
-       # full body; `created_at` is the immutable time the freshness rule uses):
+       # review row; a summary (never an auto-generated reply) names the
+       # reviewed head via the full sourceCommitId marker (primary) or a tagged
+       # summary's `up to <short sha>` (printed with the same quoted-line and
+       # reply filters as review_state.py; `created_at` is the immutable time
+       # the freshness rule uses):
        gh api "repos/$REPO/issues/<PR>/comments?per_page=100" --paginate \
-         --jq '.[] | select(.user.login=="coderabbitai[bot]") | {created_at, updated_at, sourceCommitId: ([.body | match("sourceCommitId[^0-9a-f]+(?<sha>[0-9a-f]{40})"; "g") | .captures[0].string] | last), up_to: ([.body | match("up to `?(?<sha>[0-9a-f]{4,40})`?"; "g") | .captures[0].string] | last)}' 
+         --jq '.[] | select(.user.login=="coderabbitai[bot]") | (.body | split("\n") | map(select(test("^ *>") | not)) | join("\n")) as $own | select($own | contains("auto-generated reply by CodeRabbit") | not) | {created_at, updated_at, kind: (if ($own | contains("summarize by coderabbit.ai")) then "summary" else "other" end), sourceCommitId: ([$own | match("sourceCommitId[^0-9a-f]+(?<sha>[0-9a-f]{40})"; "g") | .captures[0].string] | last), up_to: ([$own | match("up to `?(?<sha>[0-9a-f]{4,40})`?"; "g") | .captures[0].string] | last)}' 
        # PR-wide history (never-reviewed decisions); body retained so a full
        # review (@coderabbitai full review) stays distinguishable from an
        # incremental (@coderabbitai review):
@@ -158,14 +160,16 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        # whose body IS the command (starts with it, not a prose mention).
        # A trigger is pending only; classify it as accepted only when a
        # record for the SAME bot exists on this head: for CodeRabbit, a
-       # review row authored by it AND a `CodeRabbit` check-run whose
-       # conclusion is `success` and whose `.output.summary` is not a no-op
-       # (`review skipped`, `rate limit`, `no reviewable files`) - or, for a
-       # comment-only review with no findings (which posts no review row),
-       # that check-run plus a summary comment naming this head: the full
-       # `sourceCommitId` marker (primary), or, only when that marker is
+       # review row authored by it AND a `CodeRabbit` check-run from the
+       # `coderabbitai` app whose conclusion is `success` and whose
+       # `.output.summary` is not a no-op (`review skipped`, `rate limit`,
+       # `no reviewable files`) - or, for a comment-only review with no
+       # findings (which posts no review row), that check-run plus a
+       # non-reply summary comment naming this head: the full `sourceCommitId`
+       # marker (primary), or, only on a tagged summary when that marker is
        # absent, `up to <sha>` with the comment created at or after the
-       # check's `started_at`; for Qodo, a review row or summary comment
+       # check's `started_at`. Replies are never evidence; the newest summary
+       # by `updated_at` is used. For Qodo, a review row or summary comment
        # from its login. A `skipped`, `neutral`, `cancelled` or failed
        # check-run is not acceptance, and another bot's review row is not
        # acceptance either:
@@ -234,13 +238,16 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    - A silent bot is "not heard," never "clean," and never a reason to
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
-     malformed command, bot down); (b) check-run `success` with a non-no-op
-     summary but no review row - record mismatch unless the newest CodeRabbit
-     summary comment binds this head (auto-generated replies and chat replies
-     are not summaries): its full `sourceCommitId` marker matches it, or, only
-     when that marker is absent, its `up to <sha>` prefix matches and the
-     comment was created at or after the head's CodeRabbit check `started_at`
-     (a comment-only review with no findings posts no review row;
+     malformed command, bot down); (b) `CodeRabbit` check-run from the
+     `coderabbitai` app with conclusion `success` and a non-no-op summary but
+     no review row - record mismatch unless the newest CodeRabbit summary
+     comment binds this head (a summary is a non-reply comment carrying the
+     `summarize by coderabbit.ai` tag or a full `sourceCommitId` marker;
+     auto-generated replies and chat replies are never evidence): its full
+     `sourceCommitId` marker matches it, or, only on a tagged summary when
+     that marker is absent, its `up to <sha>` prefix matches and the comment
+     was created at or after the head's CodeRabbit check `started_at` (a
+     comment-only review with no findings posts no review row;
      `review_state.py` treats that as clean); (c) check-run `skipped`/`neutral`
      or a no-op `success` summary (`check-noop`) - not queued (auto review
      off), rate limit, or refusal; (d) nothing at all - wait one polling
