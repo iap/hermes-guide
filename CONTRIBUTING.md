@@ -464,9 +464,14 @@ Stop on a version regression or a refused bump.
    `hermes guide --fast --json` and publishes a job summary. Link the run
    in the release PR.
 
-   A local `python tools/check_skill_dogfood.py --release --require-live --report
-   reports/dogfood-<version>.md` can help diagnose a failure. The off-host run
-   remains required even if the local CLI is healthy.
+   To diagnose a failure locally, run this from the checkout root. The parent
+   directory receives `dogfood-<version>.md`, keeping the checkout clean for
+   the readiness check. A successful off-host run is still required.
+
+   ```sh
+   python tools/check_skill_dogfood.py --release --require-live --report ..
+   ```
+
 4. Run `python tools/check_release_readiness.py` on that merged tip. Pass
    `--base-ref <remote>/master` if the upstream remote differs from `origin`.
    The checks cover tree sync, versions, changelog, master CI, dogfood,
