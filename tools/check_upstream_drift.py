@@ -405,14 +405,39 @@ def _hold_reason(comment: str) -> str | None:
     return reason or None
 
 
+def _trailing_comment(text: str) -> str | None:
+    """Text after the first ``#`` outside quotes on *text*, or None.
+
+    Shell quoting is respected so a ``#`` inside a quoted argument (for
+    example a scratch path) is not mistaken for the start of a comment.
+    """
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        ch = text[index]
+        if ch == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#":
+            return text[index + 1:]
+        index += 1
+    return None
+
+
 def _attached_hold(raw_lines: list[str], clone_line: int, line: str,
                     match_end: int) -> str | None:
     """Hold reason attached to a clone command, else None.
 
     Only comments directly attached to the command count: the contiguous
-    full-line ``#`` comment block immediately above its first raw line, and a
-    trailing ``#`` comment on the command line itself. Marker-shaped text
-    inside a heredoc or elsewhere in the workflow is not a hold.
+    full-line ``#`` comment block immediately above its first raw line, and an
+    unquoted trailing ``#`` comment on the command line itself. Marker-shaped
+    text inside a heredoc, a quoted argument, or elsewhere in the workflow is
+    not a hold.
     """
     index = clone_line - 1
     while index >= 0 and raw_lines[index].strip().startswith("#"):
@@ -420,9 +445,9 @@ def _attached_hold(raw_lines: list[str], clone_line: int, line: str,
         if reason:
             return reason
         index -= 1
-    tail = line[match_end:]
-    if "#" in tail:
-        return _hold_reason(tail.split("#", 1)[1])
+    comment = _trailing_comment(line[match_end:])
+    if comment is not None:
+        return _hold_reason(comment)
     return None
 
 
@@ -465,8 +490,9 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
             # install, and must not join the pin set. A hold marker counts only
             # when it is attached to the clone command (comment block directly
             # above it, or a trailing comment on it).
-            tags: set[str] = set()
-            hold: str | None = None
+            # A tag shared by several clone commands is held only when every
+            # one of them is: one held clone must not hold the shared pin.
+            tags: dict[str, str | None] = {}
             for index, line in enumerate(lines):
                 m = re.match(
                     r"[ \t]*(?:-\s*)?(?:run:\s*)?git clone --depth 1 --branch (\S+) (\S+)",
@@ -479,10 +505,11 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
                 # shallow clone in another workflow must not join the tag set.
                 if not url.rstrip("/").endswith(("hermes-agent", "hermes-agent.git")):
                     continue
-                tags.add(tag)
                 reason = _attached_hold(raw_lines, logical[index][1], line, m.end())
-                if reason:
-                    hold = reason
+                if tag in tags:
+                    tags[tag] = tags[tag] if reason else None
+                else:
+                    tags[tag] = reason
             # A fetch SHA counts only when attributable to the Hermes remote:
             # either the fetch names a remote previously added for a
             # hermes-agent URL in the same file, or the fetch line itself
@@ -521,11 +548,12 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
                     ("hermes-agent", "hermes-agent.git")
                 ):
                     shas.add(m.group("sha"))
-            file_pins = tags | shas
+            file_pins = set(tags) | shas
             if len(file_pins) > 1:
                 return None
             if file_pins:
-                pins.append((path.name, file_pins.pop(), hold))
+                pin = file_pins.pop()
+                pins.append((path.name, pin, tags.get(pin)))
     return pins
 
 
@@ -636,8 +664,11 @@ def verify_ci_pin() -> tuple[list[str], str | None]:
     Each workflow file is checked on its own: a SemVer pin against the newest
     SemVer release, and a pin in the legacy CalVer series against the SemVer
     line (upstream stopped publishing CalVer tags). A workflow carrying a
-    `# drift-pin-hold: <reason>` comment is skipped: that is the explicit,
-    reviewable form of a deliberate hold.
+    `# drift-pin-hold: <reason>` comment attached to its clone command skips
+    the freshness finding: that is the explicit, reviewable form of a
+    deliberate hold. A hold suppresses only the finding, never validation:
+    an unsupported tag shape or a pin family with no upstream release tag is
+    still an error.
 
     A 40-hex SHA pin is deliberate (post-rework main predates the next tag)
     and short-circuits clean: tag ordering cannot rank a SHA, so freshness
@@ -678,27 +709,32 @@ def verify_ci_pin() -> tuple[list[str], str | None]:
                 f"unsupported install pin `{pinned}` in `.github/workflows/{name}`: "
                 "expected a stable release tag like v1.1.0 or a 40-hex commit SHA"
             )
-        if hold is not None:
-            continue
         family = tag_family(pinned)
-        if family == "calver":
-            semver_latest = latest_upstream_tag("semver", tags)
-            if semver_latest is not None:
-                mismatches.append(
-                    f"CI install pin: `.github/workflows/{name}` installs `{pinned}` from the "
-                    f"legacy CalVer series, which upstream replaced with SemVer (latest "
-                    f"`{semver_latest}`) — bump the install pin in `.github/workflows/{name}` and "
-                    "re-verify constants.py / the SKILL.md facts against that tag, or add a "
-                    "`# drift-pin-hold: <reason>` comment if the pin is deliberately held."
-                )
-                continue
         latest = latest_upstream_tag(family, tags)
-        if latest is None:
+        # A CalVer pin is compared with the SemVer line once it exists;
+        # otherwise it is compared within its own series.
+        semver_latest = (
+            latest_upstream_tag("semver", tags) if family == "calver" else None
+        )
+        # Availability is checked before any hold: a hold suppresses a
+        # freshness finding, not a check that cannot run.
+        if latest is None and semver_latest is None:
             return [], (
                 f"no upstream {family} release tag to compare `.github/workflows/{name}` "
                 f"pin `{pinned}` against"
             )
-        if _tag_key(latest) > _tag_key(pinned):
+        if hold is not None:
+            continue
+        if semver_latest is not None:
+            mismatches.append(
+                f"CI install pin: `.github/workflows/{name}` installs `{pinned}` from the "
+                f"legacy CalVer series, which upstream replaced with SemVer (latest "
+                f"`{semver_latest}`) — bump the install pin in `.github/workflows/{name}` and "
+                "re-verify constants.py / the SKILL.md facts against that tag, or add a "
+                "`# drift-pin-hold: <reason>` comment if the pin is deliberately held."
+            )
+            continue
+        if latest is not None and _tag_key(latest) > _tag_key(pinned):
             mismatches.append(
                 f"CI install pin: `.github/workflows/{name}` installs `{pinned}` but upstream's "
                 f"latest {family} tag is `{latest}` — bump the install pin in "

@@ -866,7 +866,7 @@ def case_missing_family_tag_fails_closed(mod):
     print("OK: a pin family with no upstream tag fails closed")
 
 
-def _holds_find_calver_pin(mod, text):
+def _holds_find_calver_pin(mod, text, listing=None):
     """Shared helper for the hold-marker cases: returns read_pinned_tags(), verify_ci_pin()."""
     class _Proc:
         def __init__(self, stdout):
@@ -874,10 +874,11 @@ def _holds_find_calver_pin(mod, text):
             self.stdout = stdout
             self.stderr = ""
 
-    listing = (
-        "a\trefs/tags/v1.1.0\n"
-        "b\trefs/tags/v2026.9.24\n"
-    )
+    if listing is None:
+        listing = (
+            "a\trefs/tags/v1.1.0\n"
+            "b\trefs/tags/v2026.9.24\n"
+        )
     td = Path(tempfile.mkdtemp())
     try:
         wf = td / "workflows"
@@ -989,6 +990,66 @@ def case_held_prerelease_pin_is_rejected(mod):
     assert mismatches == [], mismatches
     assert error and "unsupported install pin" in error and "v1.1.0-rc.1" in error, error
     print("OK: a held prerelease pin is still rejected")
+
+
+def case_pin_hold_in_quoted_argument_is_ignored(mod):
+    """A `#` inside a quoted clone argument is not a trailing comment."""
+    text = (
+        "git clone --depth 1 --branch v2026.9.24 "
+        'https://github.com/NousResearch/hermes-agent.git "$RUNNER_TEMP/x # drift-pin-hold: y"\n'
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"quoted argument text must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: a quoted argument containing # drift-pin-hold does not hold")
+
+
+def case_pin_hold_requires_every_duplicate_clone_held(mod):
+    """A shared tag is held only when every clone command of it has an attached hold."""
+    text = (
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git a\n"
+        "# drift-pin-hold: compatibility job\n"
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git b\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v0.23.4", None)], (
+        f"one unheld clone of the tag must clear the hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "v0.23.4" in mismatches[0] \
+        and "v1.1.0" in mismatches[0], mismatches
+
+    both_held = (
+        "# drift-pin-hold: first\n"
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git a\n"
+        "# drift-pin-hold: second\n"
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git b\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, both_held)
+    assert pins == [("reusable-ci.yml", "v0.23.4", "first")], pins
+    assert mismatches == [] and error is None, (mismatches, error)
+    print("OK: a shared tag is held only when every clone command is held")
+
+
+def case_held_pin_still_requires_comparison_tag(mod):
+    """A hold suppresses the finding only after availability of a comparison tag is proven."""
+    text = (
+        "# drift-pin-hold: issue #204\n"
+        "git clone --depth 1 --branch v1.1.0 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(
+        mod, text, listing="a\trefs/tags/v2026.9.24\n")
+    assert pins == [("reusable-ci.yml", "v1.1.0", "issue #204")], pins
+    assert mismatches == [], mismatches
+    assert error and "no upstream semver release tag" in error \
+        and "reusable-ci.yml" in error, error
+    print("OK: a held pin still fails closed when no comparison tag exists")
 
 
 def case_subcategory_dirs_clean(mod):
@@ -1226,6 +1287,9 @@ def main() -> int:
         case_pin_hold_marker_in_heredoc_is_ignored,
         case_pin_hold_marker_must_be_attached_to_clone,
         case_held_prerelease_pin_is_rejected,
+        case_pin_hold_in_quoted_argument_is_ignored,
+        case_pin_hold_requires_every_duplicate_clone_held,
+        case_held_pin_still_requires_comparison_tag,
         case_subcategory_dirs_clean,
         case_subcategory_dirs_missing_is_finding,
         case_subcategory_dirs_lookup_error_is_not_drift,
