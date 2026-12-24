@@ -361,41 +361,68 @@ def scan_upstream_history(repo_dir: str, base: str, head: str,
 # --- CI install pin ---------------------------------------------------------
 
 
-def read_pinned_tag() -> str | None:
-    """The Hermes rev CI installs, or None.
+def _workflow_lines(text: str) -> list[str]:
+    """Executable logical lines: full-line comments dropped, ``\\`` continuations joined.
+
+    A workflow can split its install command over two lines with a trailing
+    backslash (dogfood.yml does), so a line-based regex must see the joined
+    command. Comment lines are dropped before joining so a commented-out example
+    cannot continue into the next executable line.
+    """
+    lines: list[str] = []
+    pending = ""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not pending and (not stripped or stripped.startswith("#")):
+            continue
+        joined = f"{pending} {stripped}".strip() if pending else stripped
+        if joined.endswith("\\"):
+            pending = joined[:-1].rstrip()
+            continue
+        pending = ""
+        lines.append(joined)
+    if pending:
+        lines.append(pending)
+    return lines
+
+
+def read_pinned_tags() -> list[tuple[str, str]] | None:
+    """Every Hermes install pin in `.github/workflows/`, as (file name, pin) pairs.
 
     Two pin forms are recognized, both scoped to the Hermes source remote:
-    a `git clone --depth 1 --branch <tag>` line, or a `git fetch ... <sha>`
-    line (post-PM main pins predate the next release tag, so no tag exists
+    a `git clone --depth 1 --branch <tag>` line (the tag may be quoted, and the
+    command may be backslash-continued onto the next line), or a `git fetch ...
+    <sha>` line (post-PM main pins predate the next release tag, so no tag exists
     to name). The pin is not tied to one filename: CI has already moved the
     clone line between workflow files once (#128), so the lookup scans the
     files under `.github/workflows/` instead of reading a hardcoded path.
     Only the Hermes source remote carries the pin; unrelated or commented-out
-    clones are ignored. Exactly one distinct pin wins; none found, or
-    conflicting pins, returns None so the caller fails the run closed.
+    clones are ignored.
+
+    Each workflow file may declare one pin; different files may pin different
+    Hermes releases (the CI tap smoke test and the dogfood run do). Returns None
+    when one file declares conflicting pins (fail closed), and [] when no pin
+    exists at all.
     """
     patterns = ("*.yml", "*.yaml")
-    tags: set[str] = set()
-    shas: set[str] = set()
+    pins: list[tuple[str, str]] = []
     for pattern in patterns:
         for path in sorted(WORKFLOWS_DIR.glob(pattern)):
             try:
                 text = path.read_text(encoding="utf-8")
             except OSError:
                 continue
-            # Executable lines only (optionally behind `- ` / `run: `).
-            lines = [
-                line for line in text.splitlines()
-                if line.strip() and not line.strip().startswith("#")
-            ]
+            # Executable logical lines (optionally behind `- ` / `run: `).
+            lines = _workflow_lines(text)
             # Anchored to executable lines (optionally behind `- ` / `run: `):
             # a commented-out `# git clone ...` example is documentation, not an
             # install, and must not join the pin set.
+            tags: set[str] = set()
             for m in re.finditer(
                 r"(?m)^[ \t]*(?:-\s*)?(?:run:\s*)?git clone --depth 1 --branch (\S+) (\S+)",
                 "\n".join(lines),
             ):
-                tag, url = m.group(1), m.group(2)
+                tag, url = m.group(1).strip("\"'"), m.group(2)
                 # Only the Hermes source clone carries the pin; an unrelated
                 # shallow clone in another workflow must not join the tag set.
                 if not url.rstrip("/").endswith(("hermes-agent", "hermes-agent.git")):
@@ -414,6 +441,7 @@ def read_pinned_tag() -> str | None:
             # remote declared for the same checkout (bare lines share the
             # implicit checkout). A URL-direct fetch names its repo
             # absolutely and needs no declaration.
+            shas: set[str] = set()
             hermes_remotes: set[tuple[str | None, str]] = set()
             for line in lines:
                 code = line.split("#", 1)[0]
@@ -438,13 +466,33 @@ def read_pinned_tag() -> str | None:
                     ("hermes-agent", "hermes-agent.git")
                 ):
                     shas.add(m.group("sha"))
-    pins = tags | shas
-    return pins.pop() if len(pins) == 1 else None
+            file_pins = tags | shas
+            if len(file_pins) > 1:
+                return None
+            if file_pins:
+                pins.append((path.name, file_pins.pop()))
+    return pins
 
 
 def _tag_key(tag: str) -> tuple[int, ...]:
-    """Sort key for CalVer tags like v2026.8.16 / v2026.8.16.2."""
+    """Sort key for tags like v2026.8.16 / v2026.8.16.2 / v1.1.0.
+
+    Only comparable within one tag family (see ``tag_family``): the legacy
+    CalVer series and the SemVer series that succeeded it share no scale.
+    """
     return tuple(int(p) if p.isdigit() else 0 for p in tag.lstrip("v").split("."))
+
+
+def tag_family(tag: str) -> str:
+    """The series a release tag belongs to: ``calver`` for v<year>.*, ``semver`` otherwise.
+
+    Upstream published a CalVer series alongside its SemVer releases
+    (v2026.3.12 ... v2026.9.24, the date-named tags of releases through
+    2026-09-24) and then continued with SemVer alone (v0.21.x ... v1.1.0).
+    Because ``(2026, 9, 24) > (1, 1, 0)``, a pin must only be compared with
+    the newest tag of its own series.
+    """
+    return "calver" if re.match(r"^v\d{4}(?:\.|$)", tag) else "semver"
 
 
 def _run_ls_remote(runner=None, attempts: int = 3,
@@ -474,27 +522,55 @@ def _run_ls_remote(runner=None, attempts: int = 3,
     return None
 
 
-def latest_upstream_tag() -> str | None:
-    """Latest `v*` tag on upstream via ls-remote (no tag fetch into the clone).
+_RELEASE_TAG_RE = re.compile(r"^v\d+(?:\.\d+)*$")
+
+
+def _release_tags(stdout: str) -> list[str]:
+    """Stable ``v*`` release tags from a ``git ls-remote --tags`` listing.
+
+    Skips peeled refs (``^{}``) and tags carrying a pre-release or build
+    suffix (canary, channel), so a canary tag can never outrank a release.
+    """
+    tags = []
+    for line in stdout.splitlines():
+        ref = line.split("refs/tags/", 1)[-1].strip()
+        if ref.endswith("^{}") or not _RELEASE_TAG_RE.fullmatch(ref):
+            continue
+        tags.append(ref)
+    return tags
+
+
+def upstream_release_tags() -> list[str] | None:
+    """Stable ``v*`` release tags on upstream via ls-remote (None on transport failure)."""
+    proc = _run_ls_remote()
+    if proc is None:
+        return None
+    return _release_tags(proc.stdout)
+
+
+def latest_upstream_tag(family: str | None = None,
+                         tags: list[str] | None = None) -> str | None:
+    """Latest stable `v*` tag on upstream via ls-remote (no tag fetch into the clone).
+
+    ``family`` restricts the candidates to one tag series (see ``tag_family``)
+    so the legacy CalVer series cannot outrank the SemVer series that succeeded
+    it. ``tags`` lets a caller that already listed them reuse the list.
 
     Listings are fetched with retries (see `_run_ls_remote`); a persistent
     transport failure still returns None, so `verify_ci_pin` fails the run
     closed rather than filing an unverified report.
     """
-    proc = _run_ls_remote()
-    if proc is None:
-        return None
-    tags = []
-    for line in proc.stdout.splitlines():
-        ref = line.split("refs/tags/", 1)[-1].strip()
-        if ref.endswith("^{}") or not ref.startswith("v"):
-            continue
-        tags.append(ref)
+    if tags is None:
+        tags = upstream_release_tags()
+        if tags is None:
+            return None
+    if family is not None:
+        tags = [tag for tag in tags if tag_family(tag) == family]
     return max(tags, key=_tag_key) if tags else None
 
 
 def verify_ci_pin() -> tuple[list[str], str | None]:
-    """Flag the CI install pin when upstream has published a newer tag.
+    """Flag each install pin that is behind upstream's newest tag in its own series.
 
     Returns (mismatches, error). *error* is set when the check itself could
     not run (unreadable pin, ls-remote failure). Infrastructure trouble must
@@ -506,24 +582,37 @@ def verify_ci_pin() -> tuple[list[str], str | None]:
     for SHA pins is a human decision recorded in the workflow comment, not
     a weekly finding.
     """
-    pinned = read_pinned_tag()
-    if not pinned:
+    pins = read_pinned_tags()
+    if pins is None:
         return [], (
             "could not read the pinned tag from the .github/workflows/ files "
-            "(expected exactly one clone pin)"
+            "(conflicting pins in one workflow file)"
         )
-    if re.fullmatch(r"[0-9a-f]{40}", pinned):
+    if not pins:
+        return [], (
+            "could not read the pinned tag from the .github/workflows/ files "
+            "(expected a `git clone --depth 1 --branch <tag>` or `git fetch ... <sha>` pin)"
+        )
+    tag_pins = [
+        (name, pin) for name, pin in pins if not re.fullmatch(r"[0-9a-f]{40}", pin)
+    ]
+    if not tag_pins:
         return [], None
-    latest = latest_upstream_tag()
-    if latest is None:
+    tags = upstream_release_tags()
+    if tags is None:
         return [], "could not list upstream tags (git ls-remote failed)"
-    if _tag_key(latest) > _tag_key(pinned):
-        return [
-            f"CI install pin: the workflows install `{pinned}` but upstream's latest tag is "
-            f"`{latest}` — bump the CI install pin in `.github/workflows/` and re-verify "
-            "constants.py / the SKILL.md facts against that tag."
-        ], None
-    return [], None
+    mismatches: list[str] = []
+    for name, pinned in tag_pins:
+        family = tag_family(pinned)
+        latest = latest_upstream_tag(family, tags)
+        if latest is not None and _tag_key(latest) > _tag_key(pinned):
+            mismatches.append(
+                f"CI install pin: `.github/workflows/{name}` installs `{pinned}` but upstream's "
+                f"latest {family} tag is `{latest}` — bump the install pin in "
+                f"`.github/workflows/{name}` and re-verify constants.py / the SKILL.md facts "
+                "against that tag."
+            )
+    return mismatches, None
 
 
 
