@@ -2,11 +2,12 @@
 
 ## Supported Versions
 
-Only the latest published version (`0.10.3`) receives security fixes.
+Only the latest published version (`0.10.4`) receives security fixes.
 
 | Version | Supported |
 | --- | --- |
-| 0.10.3 | :white_check_mark: |
+| 0.10.4 | :white_check_mark: |
+| 0.10.3 | :x: |
 | 0.10.2 | :x: |
 | 0.10.1 | :x: |
 | 0.10.0 | :x: |
