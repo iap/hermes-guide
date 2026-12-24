@@ -367,29 +367,63 @@ def scan_upstream_history(repo_dir: str, base: str, head: str,
 PIN_HOLD_MARKER = "drift-pin-hold:"
 
 
-def _workflow_lines(text: str) -> list[str]:
-    """Executable logical lines: full-line comments dropped, ``\\`` continuations joined.
+def _workflow_lines(text: str) -> list[tuple[str, int]]:
+    """Executable logical lines as ``(text, first raw line index)``.
 
-    A workflow can split its install command over two lines with a trailing
-    backslash (dogfood.yml does), so a line-based regex must see the joined
-    command. Comment lines are dropped before joining so a commented-out example
-    cannot continue into the next executable line.
+    Full-line comments are dropped and trailing ``\\`` continuations joined, so
+    a line-based regex sees the whole command. The raw line index lets a
+    comment block above a command be associated with it (see
+    ``_attached_hold``). Comment lines are dropped before joining so a
+    commented-out example cannot continue into the next executable line.
     """
-    lines: list[str] = []
+    lines: list[tuple[str, int]] = []
     pending = ""
-    for raw in text.splitlines():
+    pending_start = 0
+    for index, raw in enumerate(text.splitlines()):
         stripped = raw.strip()
         if not pending and (not stripped or stripped.startswith("#")):
             continue
+        if not pending:
+            pending_start = index
         joined = f"{pending} {stripped}".strip() if pending else stripped
         if joined.endswith("\\"):
             pending = joined[:-1].rstrip()
             continue
         pending = ""
-        lines.append(joined)
+        lines.append((joined, pending_start))
     if pending:
-        lines.append(pending)
+        lines.append((pending, pending_start))
     return lines
+
+
+def _hold_reason(comment: str) -> str | None:
+    """The non-empty reason when *comment* is a ``# drift-pin-hold: <reason>`` comment."""
+    body = comment.lstrip("#").strip()
+    if not body.startswith(PIN_HOLD_MARKER):
+        return None
+    reason = body[len(PIN_HOLD_MARKER):].strip()
+    return reason or None
+
+
+def _attached_hold(raw_lines: list[str], clone_line: int, line: str,
+                    match_end: int) -> str | None:
+    """Hold reason attached to a clone command, else None.
+
+    Only comments directly attached to the command count: the contiguous
+    full-line ``#`` comment block immediately above its first raw line, and a
+    trailing ``#`` comment on the command line itself. Marker-shaped text
+    inside a heredoc or elsewhere in the workflow is not a hold.
+    """
+    index = clone_line - 1
+    while index >= 0 and raw_lines[index].strip().startswith("#"):
+        reason = _hold_reason(raw_lines[index].strip())
+        if reason:
+            return reason
+        index -= 1
+    tail = line[match_end:]
+    if "#" in tail:
+        return _hold_reason(tail.split("#", 1)[1])
+    return None
 
 
 def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
@@ -422,37 +456,33 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
                 text = path.read_text(encoding="utf-8")
             except OSError:
                 continue
-            hold: str | None = None
-            for raw in text.splitlines():
-                stripped = raw.strip()
-                # Only a real comment line can hold a pin: a quoted YAML value
-                # such as `name: "# drift-pin-hold: example"` is not a comment.
-                if not stripped.startswith("#"):
-                    continue
-                comment = stripped.lstrip("#").strip()
-                if not comment.startswith(PIN_HOLD_MARKER):
-                    continue
-                reason = comment[len(PIN_HOLD_MARKER):].strip()
-                # A bare marker with no reason does not silence anything.
-                if reason:
-                    hold = reason
-                    break
+            raw_lines = text.splitlines()
             # Executable logical lines (optionally behind `- ` / `run: `).
-            lines = _workflow_lines(text)
+            logical = _workflow_lines(text)
+            lines = [line for line, _ in logical]
             # Anchored to executable lines (optionally behind `- ` / `run: `):
             # a commented-out `# git clone ...` example is documentation, not an
-            # install, and must not join the pin set.
+            # install, and must not join the pin set. A hold marker counts only
+            # when it is attached to the clone command (comment block directly
+            # above it, or a trailing comment on it).
             tags: set[str] = set()
-            for m in re.finditer(
-                r"(?m)^[ \t]*(?:-\s*)?(?:run:\s*)?git clone --depth 1 --branch (\S+) (\S+)",
-                "\n".join(lines),
-            ):
+            hold: str | None = None
+            for index, line in enumerate(lines):
+                m = re.match(
+                    r"[ \t]*(?:-\s*)?(?:run:\s*)?git clone --depth 1 --branch (\S+) (\S+)",
+                    line,
+                )
+                if not m:
+                    continue
                 tag, url = m.group(1).strip("\"'"), m.group(2)
                 # Only the Hermes source clone carries the pin; an unrelated
                 # shallow clone in another workflow must not join the tag set.
                 if not url.rstrip("/").endswith(("hermes-agent", "hermes-agent.git")):
                     continue
                 tags.add(tag)
+                reason = _attached_hold(raw_lines, logical[index][1], line, m.end())
+                if reason:
+                    hold = reason
             # A fetch SHA counts only when attributable to the Hermes remote:
             # either the fetch names a remote previously added for a
             # hermes-agent URL in the same file, or the fetch line itself
@@ -638,17 +668,18 @@ def verify_ci_pin() -> tuple[list[str], str | None]:
         return [], "upstream tag listing contained no stable release tags"
     mismatches: list[str] = []
     for name, pinned, hold in tag_pins:
-        if hold is not None:
-            continue
         # Only stable dotted-numeric tags can be ordered safely: _tag_key
         # would rank `v1.1.0-rc.1` above stable `v1.1.0` (the prerelease
         # suffix becomes an extra numeric field), silently accepting a
-        # prerelease pin.
+        # prerelease pin. Validate even held pins so a hold cannot bless an
+        # unsupported tag.
         if not _RELEASE_TAG_RE.fullmatch(pinned):
             return [], (
                 f"unsupported install pin `{pinned}` in `.github/workflows/{name}`: "
                 "expected a stable release tag like v1.1.0 or a 40-hex commit SHA"
             )
+        if hold is not None:
+            continue
         family = tag_family(pinned)
         if family == "calver":
             semver_latest = latest_upstream_tag("semver", tags)

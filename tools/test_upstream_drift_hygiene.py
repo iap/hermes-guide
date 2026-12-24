@@ -937,6 +937,60 @@ def case_prerelease_pin_is_rejected(mod):
     print("OK: a prerelease pin is rejected instead of outranking its stable release")
 
 
+def case_pin_hold_marker_in_heredoc_is_ignored(mod):
+    """Marker-shaped text inside a shell heredoc is not a hold comment."""
+    text = (
+        "      - name: Build summary\n"
+        "        run: |\n"
+        "          python - <<'PY'\n"
+        "          # drift-pin-hold: literal heredoc text, not a comment\n"
+        "          print('hello')\n"
+        "          PY\n"
+        "      - name: Install Hermes\n"
+        "        run: |\n"
+        "          git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"heredoc text must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: hold markers inside heredoc content are ignored")
+
+
+def case_pin_hold_marker_must_be_attached_to_clone(mod):
+    """A hold comment separated from the clone command does not hold it."""
+    text = (
+        "# drift-pin-hold: mentions an old pin in the docs above\n"
+        "\n"
+        "      - name: Install Hermes\n"
+        "        run: |\n"
+        "          git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a detached hold comment must not silence the pin: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: hold markers must be attached to the clone command")
+
+
+def case_held_prerelease_pin_is_rejected(mod):
+    """A hold must not exempt a pin from stable-tag validation."""
+    text = (
+        "# drift-pin-hold: issue #204\n"
+        "git clone --depth 1 --branch v1.1.0-rc.1 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v1.1.0-rc.1", "issue #204")], pins
+    assert mismatches == [], mismatches
+    assert error and "unsupported install pin" in error and "v1.1.0-rc.1" in error, error
+    print("OK: a held prerelease pin is still rejected")
+
+
 def case_subcategory_dirs_clean(mod):
     """Every pinned sub-category present as a directory upstream is not drift.
 
@@ -1169,6 +1223,9 @@ def main() -> int:
         case_pin_hold_marker_ignores_quoted_values,
         case_pin_hold_marker_requires_reason,
         case_prerelease_pin_is_rejected,
+        case_pin_hold_marker_in_heredoc_is_ignored,
+        case_pin_hold_marker_must_be_attached_to_clone,
+        case_held_prerelease_pin_is_rejected,
         case_subcategory_dirs_clean,
         case_subcategory_dirs_missing_is_finding,
         case_subcategory_dirs_lookup_error_is_not_drift,
