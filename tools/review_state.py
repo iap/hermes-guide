@@ -3254,16 +3254,16 @@ def _selftest() -> int:
     same_second = {
         **refused[1],
         "created": "2026-12-19T02:00:00Z",
-        "body": "**Next included review available in 2 minutes.**",
+        "body": "**Next included review available in 1 hour.**",
     }
     for first, second in ((same_second, inplace_refused[1]), (inplace_refused[1], same_second)):
         case(
-            f"same-second notices keep the longer wait (first created {first['created']})",
+            f"same-second notices compare hours and minutes (first created {first['created']})",
             evaluate(
                 gate_data("success", comments=[inplace_refused[0], first, second]),
                 datetime(2026, 12, 19, 2, 10, tzinfo=UTC),
             )["action"],
-            "WAIT_UNTIL 2026-12-19T02:34:00Z",
+            "WAIT_UNTIL 2026-12-19T03:02:00Z",
         )
     chat_quote = {
         "user": CODERABBIT_LOGIN,
