@@ -1,5 +1,5 @@
 name: hermes-guide
-version: 0.10.3
+version: 0.10.4
 description: >-
   Hermes checks across `config`, `context`, `mcp`, `skills`, `commands`, `hooks`, `plugins`,
   `memories`, `sessions`, `storage`, `gateway`, `dashboard`, `update`, `display`, plus tap playbooks; read-only
