@@ -459,8 +459,8 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
             # Anchored to executable lines (optionally behind `- ` / `run: `):
             # a commented-out `# git clone ...` example is documentation, not an
             # install, and must not join the pin set. A hold marker counts only
-            # when it is attached to the clone command (comment block directly
-            # above it, or a trailing comment on it).
+            # when it is attached to the clone command: the contiguous full-line
+            # comment block directly above it. A trailing comment is not a hold.
             # A tag shared by several clone commands is held only when every
             # one of them is: one held clone must not hold the shared pin.
             tags: dict[str, str | None] = {}
