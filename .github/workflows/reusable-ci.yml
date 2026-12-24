@@ -154,6 +154,7 @@ jobs:
           # host-pressure probe's gated /proc reads, failing the tap step
           # with no content-side fix available. Re-land the SHA pin together
           # with upstream #136259 (proc exemption) — see issue #204.
+          # drift-pin-hold: issue #204 / upstream #136259 (v2026.9.24 is the last CalVer tag; re-land together with the SHA pin)
           git clone --depth 1 --branch v2026.9.24 https://github.com/NousResearch/hermes-agent.git "$RUNNER_TEMP/hermes-agent"
           pip install -e "$RUNNER_TEMP/hermes-agent"
 

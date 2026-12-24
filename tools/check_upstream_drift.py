@@ -360,6 +360,12 @@ def scan_upstream_history(repo_dir: str, base: str, head: str,
 
 # --- CI install pin ---------------------------------------------------------
 
+# A `# drift-pin-hold: <reason>` comment in a workflow file marks its install pin
+# as deliberately held (e.g. the reusable-ci pin kept on the last CalVer tag until
+# upstream #136259 lands). The hold is explicit and reviewable rather than an
+# implicit rule in the comparison.
+PIN_HOLD_MARKER = "drift-pin-hold:"
+
 
 def _workflow_lines(text: str) -> list[str]:
     """Executable logical lines: full-line comments dropped, ``\\`` continuations joined.
@@ -386,8 +392,8 @@ def _workflow_lines(text: str) -> list[str]:
     return lines
 
 
-def read_pinned_tags() -> list[tuple[str, str]] | None:
-    """Every Hermes install pin in `.github/workflows/`, as (file name, pin) pairs.
+def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
+    """Every Hermes install pin in `.github/workflows/`, as (file name, pin, hold) triples.
 
     Two pin forms are recognized, both scoped to the Hermes source remote:
     a `git clone --depth 1 --branch <tag>` line (the tag may be quoted, and the
@@ -400,18 +406,30 @@ def read_pinned_tags() -> list[tuple[str, str]] | None:
     clones are ignored.
 
     Each workflow file may declare one pin; different files may pin different
-    Hermes releases (the CI tap smoke test and the dogfood run do). Returns None
-    when one file declares conflicting pins (fail closed), and [] when no pin
-    exists at all.
+    Hermes releases (the CI tap smoke test and the dogfood run do). A
+    `# drift-pin-hold: <reason>` comment in a workflow file records a deliberate
+    hold for its pin in the third element (None when not held); verify_ci_pin()
+    skips held pins so the hold is explicit and reviewable instead of implicit.
+    Returns None when one file declares conflicting pins (fail closed), and []
+    when no pin exists at all.
     """
     patterns = ("*.yml", "*.yaml")
-    pins: list[tuple[str, str]] = []
+    pins: list[tuple[str, str, str | None]] = []
     for pattern in patterns:
         for path in sorted(WORKFLOWS_DIR.glob(pattern)):
             try:
                 text = path.read_text(encoding="utf-8")
             except OSError:
                 continue
+            hold: str | None = None
+            for raw in text.splitlines():
+                marker_at = raw.find("#")
+                if marker_at == -1:
+                    continue
+                comment = raw[marker_at:].lstrip("#").strip()
+                if comment.startswith(PIN_HOLD_MARKER):
+                    hold = comment[len(PIN_HOLD_MARKER):].strip()
+                    break
             # Executable logical lines (optionally behind `- ` / `run: `).
             lines = _workflow_lines(text)
             # Anchored to executable lines (optionally behind `- ` / `run: `):
@@ -470,7 +488,7 @@ def read_pinned_tags() -> list[tuple[str, str]] | None:
             if len(file_pins) > 1:
                 return None
             if file_pins:
-                pins.append((path.name, file_pins.pop()))
+                pins.append((path.name, file_pins.pop(), hold))
     return pins
 
 
@@ -570,12 +588,19 @@ def latest_upstream_tag(family: str | None = None,
 
 
 def verify_ci_pin() -> tuple[list[str], str | None]:
-    """Flag each install pin that is behind upstream's newest tag in its own series.
+    """Flag each install pin that is behind upstream's newest release.
 
     Returns (mismatches, error). *error* is set when the check itself could
-    not run (unreadable pin, ls-remote failure). Infrastructure trouble must
-    fail the run — never flow into a drift issue: the canonical title would
-    then dedup away the next run's real alert.
+    not run (unreadable pin, ls-remote failure, an empty tag listing, or no
+    release tag to compare a pin against). Infrastructure trouble must fail
+    the run — never flow into a drift issue: the canonical title would then
+    dedup away the next run's real alert.
+
+    Each workflow file is checked on its own: a SemVer pin against the newest
+    SemVer release, and a pin in the legacy CalVer series against the SemVer
+    line (upstream stopped publishing CalVer tags). A workflow carrying a
+    `# drift-pin-hold: <reason>` comment is skipped: that is the explicit,
+    reviewable form of a deliberate hold.
 
     A 40-hex SHA pin is deliberate (post-rework main predates the next tag)
     and short-circuits clean: tag ordering cannot rank a SHA, so freshness
@@ -594,18 +619,39 @@ def verify_ci_pin() -> tuple[list[str], str | None]:
             "(expected a `git clone --depth 1 --branch <tag>` or `git fetch ... <sha>` pin)"
         )
     tag_pins = [
-        (name, pin) for name, pin in pins if not re.fullmatch(r"[0-9a-f]{40}", pin)
+        (name, pin, hold) for name, pin, hold in pins
+        if not re.fullmatch(r"[0-9a-f]{40}", pin)
     ]
     if not tag_pins:
         return [], None
     tags = upstream_release_tags()
     if tags is None:
         return [], "could not list upstream tags (git ls-remote failed)"
+    if not tags:
+        return [], "upstream tag listing contained no stable release tags"
     mismatches: list[str] = []
-    for name, pinned in tag_pins:
+    for name, pinned, hold in tag_pins:
+        if hold is not None:
+            continue
         family = tag_family(pinned)
+        if family == "calver":
+            semver_latest = latest_upstream_tag("semver", tags)
+            if semver_latest is not None:
+                mismatches.append(
+                    f"CI install pin: `.github/workflows/{name}` installs `{pinned}` from the "
+                    f"legacy CalVer series, which upstream replaced with SemVer (latest "
+                    f"`{semver_latest}`) — bump the install pin in `.github/workflows/{name}` and "
+                    "re-verify constants.py / the SKILL.md facts against that tag, or add a "
+                    "`# drift-pin-hold: <reason>` comment if the pin is deliberately held."
+                )
+                continue
         latest = latest_upstream_tag(family, tags)
-        if latest is not None and _tag_key(latest) > _tag_key(pinned):
+        if latest is None:
+            return [], (
+                f"no upstream {family} release tag to compare `.github/workflows/{name}` "
+                f"pin `{pinned}` against"
+            )
+        if _tag_key(latest) > _tag_key(pinned):
             mismatches.append(
                 f"CI install pin: `.github/workflows/{name}` installs `{pinned}` but upstream's "
                 f"latest {family} tag is `{latest}` — bump the install pin in "
