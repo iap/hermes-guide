@@ -1006,6 +1006,20 @@ def case_pin_hold_in_quoted_argument_is_ignored(mod):
     print("OK: a quoted argument containing # drift-pin-hold does not hold")
 
 
+def case_trailing_hold_comment_is_not_a_hold(mod):
+    """A hold must be its own comment line directly above the clone command."""
+    text = (
+        "git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d # drift-pin-hold: inline\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a trailing comment on the clone line must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: trailing hold comments on the clone line are ignored")
+
+
 def case_pin_hold_requires_every_duplicate_clone_held(mod):
     """A shared tag is held only when every clone command of it has an attached hold."""
     text = (
@@ -1288,6 +1302,7 @@ def main() -> int:
         case_pin_hold_marker_must_be_attached_to_clone,
         case_held_prerelease_pin_is_rejected,
         case_pin_hold_in_quoted_argument_is_ignored,
+        case_trailing_hold_comment_is_not_a_hold,
         case_pin_hold_requires_every_duplicate_clone_held,
         case_held_pin_still_requires_comparison_tag,
         case_subcategory_dirs_clean,

@@ -405,39 +405,13 @@ def _hold_reason(comment: str) -> str | None:
     return reason or None
 
 
-def _trailing_comment(text: str) -> str | None:
-    """Text after the first ``#`` outside quotes on *text*, or None.
-
-    Shell quoting is respected so a ``#`` inside a quoted argument (for
-    example a scratch path) is not mistaken for the start of a comment.
-    """
-    quote: str | None = None
-    index = 0
-    while index < len(text):
-        ch = text[index]
-        if ch == "\\" and quote != "'":
-            index += 2
-            continue
-        if quote is not None:
-            if ch == quote:
-                quote = None
-        elif ch in ("'", '"'):
-            quote = ch
-        elif ch == "#":
-            return text[index + 1:]
-        index += 1
-    return None
-
-
-def _attached_hold(raw_lines: list[str], clone_line: int, line: str,
-                    match_end: int) -> str | None:
+def _attached_hold(raw_lines: list[str], clone_line: int) -> str | None:
     """Hold reason attached to a clone command, else None.
 
-    Only comments directly attached to the command count: the contiguous
-    full-line ``#`` comment block immediately above its first raw line, and an
-    unquoted trailing ``#`` comment on the command line itself. Marker-shaped
-    text inside a heredoc, a quoted argument, or elsewhere in the workflow is
-    not a hold.
+    Only a contiguous full-line ``#`` comment block immediately above the
+    clone command's first raw line counts. Marker-shaped text inside a heredoc,
+    a quoted argument, a trailing comment on the command line, or elsewhere in
+    the workflow is not a hold.
     """
     index = clone_line - 1
     while index >= 0 and raw_lines[index].strip().startswith("#"):
@@ -445,9 +419,6 @@ def _attached_hold(raw_lines: list[str], clone_line: int, line: str,
         if reason:
             return reason
         index -= 1
-    comment = _trailing_comment(line[match_end:])
-    if comment is not None:
-        return _hold_reason(comment)
     return None
 
 
@@ -466,12 +437,12 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
 
     Each workflow file may declare one pin; different files may pin different
     Hermes releases (the CI tap smoke test and the dogfood run do). A
-    full-line `# drift-pin-hold: <reason>` comment (a non-empty reason is
-    required) in a workflow file records a deliberate hold for its pin in the
-    third element (None when not held); verify_ci_pin() skips held pins so the
-    hold is explicit and reviewable instead of implicit. Returns None when one
-    file declares conflicting pins (fail closed), and [] when no pin exists at
-    all.
+    `# drift-pin-hold: <reason>` comment line (non-empty reason required)
+    directly above the clone command records a deliberate hold for its pin in
+    the third element (None when not held); verify_ci_pin() skips held pins so
+    the hold is explicit and reviewable instead of implicit. Returns None when
+    one file declares conflicting pins (fail closed), and [] when no pin exists
+    at all.
     """
     patterns = ("*.yml", "*.yaml")
     pins: list[tuple[str, str, str | None]] = []
@@ -505,7 +476,7 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
                 # shallow clone in another workflow must not join the tag set.
                 if not url.rstrip("/").endswith(("hermes-agent", "hermes-agent.git")):
                     continue
-                reason = _attached_hold(raw_lines, logical[index][1], line, m.end())
+                reason = _attached_hold(raw_lines, logical[index][1])
                 if tag in tags:
                     tags[tag] = tags[tag] if reason else None
                 else:
