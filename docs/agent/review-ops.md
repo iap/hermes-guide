@@ -333,14 +333,15 @@ credit. The requester's CODEOWNER status is an identity, not a queue slot.
 A trigger over the cap is answered with "Next included review available in N
 minutes". The window rolls, so N changes per attempt.
 
-1. `reset_at = reply.created_at + N minutes + 2 minutes`, recorded in UTC.
-   The relative string is not a record. Exception: CodeRabbit sometimes
-   injects the notice into its existing summary comment (the one carrying the
-   `summarize by coderabbit.ai` mark) by editing it in place; then
-   `created_at` is the earlier review and `updated_at` is when the notice
-   appeared, so use `updated_at` for a summary comment. A dedicated refusal
-   reply always uses its immutable `created_at`, so a later edit to it cannot
-   move the window.
+1. Record the newest notice time plus the stated wait and a two-minute
+   buffer as `reset_at` in UTC. Use `created_at` for a dedicated refusal,
+   even after edits. CodeRabbit can add a warning to a previous summary
+   marked `summarize by coderabbit.ai`. For that summary use `updated_at`
+   if later than `created_at`. Compare these notice times across comments.
+   If they tie, wait for the later reset.
+   Ignore quoted notices and summary tags in auto-generated chat replies.
+   Keep the warning blockquote in a review summary, where CodeRabbit posts
+   the actual wait.
 2. No trigger before `reset_at`: one inside the window posts another limit
    comment and no review.
 3. At `reset_at`, retry once, and only if the head is still settled. A
