@@ -866,6 +866,77 @@ def case_missing_family_tag_fails_closed(mod):
     print("OK: a pin family with no upstream tag fails closed")
 
 
+def _holds_find_calver_pin(mod, text):
+    """Shared helper for the hold-marker cases: returns read_pinned_tags(), verify_ci_pin()."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    listing = (
+        "a\trefs/tags/v1.1.0\n"
+        "b\trefs/tags/v2026.9.24\n"
+    )
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(text, encoding="utf-8")
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf), \
+             mock.patch.object(mod, "_run_ls_remote", return_value=_Proc(listing)):
+            pins = mod.read_pinned_tags()
+            mismatches, error = mod.verify_ci_pin()
+        return pins, mismatches, error
+    finally:
+        shutil.rmtree(td)
+
+
+def case_pin_hold_marker_ignores_quoted_values(mod):
+    """A `#` inside a quoted YAML value is not a comment and must not hold the pin."""
+    text = (
+        'name: "# drift-pin-hold: parser example"\n'
+        "git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a quoted YAML value must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: hold markers inside quoted YAML values are ignored")
+
+
+def case_pin_hold_marker_requires_reason(mod):
+    """A bare `# drift-pin-hold:` with no reason must not silence the pin."""
+    text = (
+        "# drift-pin-hold:\n"
+        "git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a blank hold reason must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], (
+        f"a blank hold must not silence the pin: {mismatches!r}")
+    print("OK: drift-pin-hold requires a non-empty reason")
+
+
+def case_prerelease_pin_is_rejected(mod):
+    """A prerelease pin would sort above its stable release, so it is rejected."""
+    text = (
+        "git clone --depth 1 --branch v1.1.0-rc.1 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v1.1.0-rc.1", None)], pins
+    assert mismatches == [], mismatches
+    assert error and "unsupported install pin" in error and "v1.1.0-rc.1" in error \
+        and "reusable-ci.yml" in error, error
+    print("OK: a prerelease pin is rejected instead of outranking its stable release")
+
+
 def case_subcategory_dirs_clean(mod):
     """Every pinned sub-category present as a directory upstream is not drift.
 
@@ -1095,6 +1166,9 @@ def main() -> int:
         case_calver_pin_hold_marker_suppresses_finding,
         case_empty_tag_listing_fails_closed,
         case_missing_family_tag_fails_closed,
+        case_pin_hold_marker_ignores_quoted_values,
+        case_pin_hold_marker_requires_reason,
+        case_prerelease_pin_is_rejected,
         case_subcategory_dirs_clean,
         case_subcategory_dirs_missing_is_finding,
         case_subcategory_dirs_lookup_error_is_not_drift,

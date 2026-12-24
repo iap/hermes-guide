@@ -407,11 +407,12 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
 
     Each workflow file may declare one pin; different files may pin different
     Hermes releases (the CI tap smoke test and the dogfood run do). A
-    `# drift-pin-hold: <reason>` comment in a workflow file records a deliberate
-    hold for its pin in the third element (None when not held); verify_ci_pin()
-    skips held pins so the hold is explicit and reviewable instead of implicit.
-    Returns None when one file declares conflicting pins (fail closed), and []
-    when no pin exists at all.
+    full-line `# drift-pin-hold: <reason>` comment (a non-empty reason is
+    required) in a workflow file records a deliberate hold for its pin in the
+    third element (None when not held); verify_ci_pin() skips held pins so the
+    hold is explicit and reviewable instead of implicit. Returns None when one
+    file declares conflicting pins (fail closed), and [] when no pin exists at
+    all.
     """
     patterns = ("*.yml", "*.yaml")
     pins: list[tuple[str, str, str | None]] = []
@@ -423,12 +424,18 @@ def read_pinned_tags() -> list[tuple[str, str, str | None]] | None:
                 continue
             hold: str | None = None
             for raw in text.splitlines():
-                marker_at = raw.find("#")
-                if marker_at == -1:
+                stripped = raw.strip()
+                # Only a real comment line can hold a pin: a quoted YAML value
+                # such as `name: "# drift-pin-hold: example"` is not a comment.
+                if not stripped.startswith("#"):
                     continue
-                comment = raw[marker_at:].lstrip("#").strip()
-                if comment.startswith(PIN_HOLD_MARKER):
-                    hold = comment[len(PIN_HOLD_MARKER):].strip()
+                comment = stripped.lstrip("#").strip()
+                if not comment.startswith(PIN_HOLD_MARKER):
+                    continue
+                reason = comment[len(PIN_HOLD_MARKER):].strip()
+                # A bare marker with no reason does not silence anything.
+                if reason:
+                    hold = reason
                     break
             # Executable logical lines (optionally behind `- ` / `run: `).
             lines = _workflow_lines(text)
@@ -633,6 +640,15 @@ def verify_ci_pin() -> tuple[list[str], str | None]:
     for name, pinned, hold in tag_pins:
         if hold is not None:
             continue
+        # Only stable dotted-numeric tags can be ordered safely: _tag_key
+        # would rank `v1.1.0-rc.1` above stable `v1.1.0` (the prerelease
+        # suffix becomes an extra numeric field), silently accepting a
+        # prerelease pin.
+        if not _RELEASE_TAG_RE.fullmatch(pinned):
+            return [], (
+                f"unsupported install pin `{pinned}` in `.github/workflows/{name}`: "
+                "expected a stable release tag like v1.1.0 or a 40-hex commit SHA"
+            )
         family = tag_family(pinned)
         if family == "calver":
             semver_latest = latest_upstream_tag("semver", tags)
