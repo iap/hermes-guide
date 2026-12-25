@@ -70,7 +70,7 @@ jobs:
           # Install under HERMES_HOME/hermes-agent: the dashboard and update
           # checks resolve their checkout there, so an outside path would make
           # both scopes report `unknown` instead of being measured.
-          git clone --depth 1 --branch "v0.23.4" \
+          git clone --depth 1 --branch "v1.1.1" \
             https://github.com/NousResearch/hermes-agent.git "$HERMES_HOME/hermes-agent"
           cd "$HERMES_HOME/hermes-agent"
           uv sync --locked --python 3.14
