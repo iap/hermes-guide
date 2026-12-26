@@ -25,8 +25,8 @@ def _load_checks():
     pkg = td / "hermes_guide"
     pkg.mkdir()
     try:
-        for name in ("__init__.py", "checks.py", "constants.py"):
-            shutil.copy(REPO / name, pkg / name)
+        for src in sorted(REPO.glob("*.py")):
+            shutil.copy(src, pkg / src.name)
         sys.path.insert(0, str(td))
         from hermes_guide import checks
 

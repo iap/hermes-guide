@@ -172,7 +172,7 @@ jobs:
           # mypy rejects the hyphenated `hermes-guide` dir as a package name;
           # typecheck the modules under a valid package name.
           mkdir -p /tmp/hermes_guide
-          cp __init__.py checks.py constants.py /tmp/hermes_guide/
+          cp __init__.py constants.py checks*.py /tmp/hermes_guide/
           mypy /tmp/hermes_guide
 
       - name: Plugin doctor
@@ -263,7 +263,7 @@ jobs:
         # no shell, no Hermes needed. tools/ and tests/ are excluded by config.
         run: |
           python -m pip install ruff==0.16.4
-          python -m ruff check __init__.py checks.py constants.py
+          python -m ruff check __init__.py checks*.py constants.py
 
       - name: Pytest regression suite
         # Parametrised bridges over the standalone case functions; the shared
@@ -836,7 +836,7 @@ jobs:
           # Scan plugin runtime sources only (tools/ are CI utilities). B404/B603
           # are informational noise: this plugin legitimately calls the `hermes`
           # CLI via subprocess.run (list args, no shell=True).
-          bandit __init__.py checks.py constants.py --skip B404,B603
+          bandit __init__.py checks.py checks_redaction.py constants.py --skip B404,B603
 
   legacy-mac:
     # Legacy-mac hermetic leg: proves the hermetic gates pass on the oldest
