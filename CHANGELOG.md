@@ -2,6 +2,46 @@
 
 All notable changes to hermes-guide are documented here.
 
+## v0.10.5 (2026-12-28)
+
+### Bug Fixes
+
+- **tests**: make the FIFO deadline unswallowable ([#579](https://github.com/iap/hermes-guide/pull/579))
+- **tests**: bound the FIFO cache case with a timeout ([#579](https://github.com/iap/hermes-guide/pull/579))
+- **checks**: bound the context-length cache read ([#579](https://github.com/iap/hermes-guide/pull/579))
+- **drift**: restrict holds to the comment block above the clone command
+- **drift**: quote-aware trailing holds, per-tag holds, validate held pins
+- **drift**: attach hold markers to the clone command and validate held pins
+- **drift**: scope hold markers to comment lines and reject prerelease pins
+- **drift**: fail closed on missing tags and hold CalVer pins explicitly
+- **drift**: compare install pins within their tag family
+- **skills**: document current-file hash refusal fallback for revoked skills
+- **skills**: scope revoked-skill commands to the active profile's hub lock
+- **skills**: separate hub and hand-copy revocation paths in diagnosing-skills
+- **skills**: qualify new upstream behavior by release and hub vs hand copies
+- **review**: ignore quoted retry notices and break timestamp ties safely ([#571](https://github.com/iap/hermes-guide/pull/571))
+
+### Documentation
+
+- **drift**: correct hold-marker comment to full-line block only
+
+### Chores
+
+- Merge pull request #580 from iap/fix/context-cache-bounded
+- Merge pull request #578 from iap/chore/drift-baseline-e5ca00c
+- **drift**: bump upstream baseline to e5ca00c
+- Merge pull request #577 from iap/chore/dogfood-pin-v1.1.1
+- **drift**: bump upstream baseline to 789b194
+- **ci**: bump dogfood Hermes pin to v1.1.1
+- Merge pull request #576 from iap/fix/drift-pin-tag-families
+- Merge pull request #575 from iap/chore/drift-baseline-1e24bd8c
+- **drift**: bump upstream baseline to 1e24bd8
+- Merge pull request #574 from iap/chore/drift-baseline-ce69b19d
+- **drift**: bump upstream baseline to ce69b19
+- Merge pull request #573 from iap/chore/re-pin-drift-b59bd969
+- Merge remote-tracking branch 'origin/master' into chore/re-pin-drift-b59bd969
+- **drift**: re-pin upstream baseline to b59bd969
+
 ## v0.10.4 (2026-12-23)
 
 ### Features
