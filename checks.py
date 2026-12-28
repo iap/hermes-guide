@@ -783,13 +783,17 @@ def _positive_int(value):
 
 
 def _context_cache_entries(home):
-    """`<model>@<base_url>` -> cached token count (empty on any miss)."""
+    """`<model>@<base_url>` -> cached token count (empty on any miss).
+
+    Reads through `_read_config_source`, so the cache is a bounded
+    regular-file read (byte cap plus merge-pair budget; a FIFO or an
+    oversized file yields no entries instead of blocking or ballooning the
+    check). A linked cache file is followed, like config.yaml, rather than
+    refused: Hermes writes the cache inside $HERMES_HOME and only positive
+    int values are taken from it.
+    """
     path = os.path.join(home, constants.CONTEXT_LENGTH_CACHE_FILENAME)
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-    except Exception:
-        return {}
+    data, _, _ = _read_config_source(path, _CONFIG_MAX_BYTES)
     lengths = data.get("context_lengths") if isinstance(data, dict) else None
     if not isinstance(lengths, dict):
         return {}

@@ -16,6 +16,9 @@ reports about it:
     lean tail mode, an auto-picked compression model under
     abort_on_summary_failure, and disabled compression are informational notes
   - an unparsable config is unknown CONTEXT_UNRESOLVED
+  - the context cache read is bounded: an oversized or FIFO cache yields no
+    entries instead of blocking or ballooning the check, and a linked cache
+    file is followed like config.yaml (#579)
 
 Hermetic: isolated temp homes plus the package shim; no Hermes binary, no
 network.
@@ -25,6 +28,7 @@ Run: python3 tools/test_context_budget.py
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -296,6 +300,39 @@ def case_cache_resolves_window(td: Path) -> None:
     assert any("clamps the cap" in d for d in r["detail"]), r
 
 
+def case_oversized_cache_yields_no_entries(td: Path) -> None:
+    """A cache past the byte cap is a miss, not a load (#579)."""
+    home, checks = _make_env(td, PINNED, CACHE_OK)
+    cache_path = home / "context_length_cache.yaml"
+    cache_path.write_text(
+        CACHE_OK + "#" + "x" * checks._CONFIG_MAX_BYTES + "\n", encoding="utf-8"
+    )
+    assert cache_path.stat().st_size > checks._CONFIG_MAX_BYTES
+    assert checks._context_cache_entries(str(home)) == {}
+
+
+def case_fifo_cache_yields_no_entries(td: Path) -> None:
+    """A FIFO swapped in for the cache must not block the read (#579)."""
+    if not hasattr(os, "mkfifo"):
+        return
+    home, checks = _make_env(td, PINNED)
+    os.mkfifo(home / "context_length_cache.yaml")
+    assert checks._context_cache_entries(str(home)) == {}
+
+
+def case_linked_cache_is_followed(td: Path) -> None:
+    """A linked cache file is followed, like config.yaml (#579)."""
+    home, checks = _make_env(td, PINNED)
+    real = home / "real-cache.yaml"
+    real.write_text(CACHE_OK, encoding="utf-8")
+    try:
+        os.symlink(real, home / "context_length_cache.yaml")
+    except OSError:
+        return  # unprivileged Windows: symlink creation is unavailable
+    entries = checks._context_cache_entries(str(home))
+    assert entries == {"m1@https://api.example/v1": 128000}, entries
+
+
 def case_threshold_tokens_unresolved(td: Path) -> None:
     """threshold_tokens with no resolvable window is unknown, not healthy."""
     cfg = "model:\n  default: m1\ncompression:\n  threshold_tokens: 200000\n"
@@ -387,6 +424,9 @@ def main() -> int:
         case_threshold_inf_nan_no_crash,
         case_cache_conflict_not_corroboration,
         case_cache_resolves_window,
+        case_oversized_cache_yields_no_entries,
+        case_fifo_cache_yields_no_entries,
+        case_linked_cache_is_followed,
         case_threshold_tokens_unresolved,
         case_late_compaction,
         case_target_ratio_inert,
