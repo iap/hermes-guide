@@ -324,16 +324,27 @@ def case_fifo_cache_yields_no_entries(td: Path) -> None:
     home, checks = _make_env(td, PINNED)
     os.mkfifo(home / "context_length_cache.yaml")
 
+    class _Deadline(BaseException):
+        """Alarms must not be swallowable by a reader's `except Exception`."""
+
+    fired = False
+
     def _timeout(*_):
-        raise AssertionError("context cache read blocked on a FIFO")
+        nonlocal fired
+        fired = True
+        raise _Deadline
 
     prior = signal.signal(signal.SIGALRM, _timeout)
     signal.alarm(5)
+    entries = None
     try:
         entries = checks._context_cache_entries(str(home))
+    except _Deadline:
+        pass
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, prior)
+    assert not fired, "context cache read blocked on a FIFO"
     assert entries == {}
 
 
