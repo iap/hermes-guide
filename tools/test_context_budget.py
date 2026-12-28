@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -312,12 +313,28 @@ def case_oversized_cache_yields_no_entries(td: Path) -> None:
 
 
 def case_fifo_cache_yields_no_entries(td: Path) -> None:
-    """A FIFO swapped in for the cache must not block the read (#579)."""
-    if not hasattr(os, "mkfifo"):
+    """A FIFO swapped in for the cache must not block the read (#579).
+
+    Deadline-guarded like the existing FIFO tests (test_update_lock.py):
+    if a regression restored the blocking open(), the alarm fails the case
+    in seconds instead of hanging the run.
+    """
+    if os.name == "nt" or not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"):
         return
     home, checks = _make_env(td, PINNED)
     os.mkfifo(home / "context_length_cache.yaml")
-    assert checks._context_cache_entries(str(home)) == {}
+
+    def _timeout(*_):
+        raise AssertionError("context cache read blocked on a FIFO")
+
+    prior = signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(5)
+    try:
+        entries = checks._context_cache_entries(str(home))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prior)
+    assert entries == {}
 
 
 def case_linked_cache_is_followed(td: Path) -> None:
