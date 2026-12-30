@@ -144,14 +144,26 @@ def main() -> int:
         graphql_args = review_calls[0]
         check("--paginate" in graphql_args,
               "graphql call uses --paginate for cursor pagination")
-        check("query=" + review_state.THREADS_QUERY in graphql_args,
+        flag_value_pairs = [
+            (graphql_args[i], graphql_args[i + 1])
+            for i in range(len(graphql_args) - 1)
+            if graphql_args[i] in ("-f", "-F")
+        ]
+
+        def typed(flag: str, value: str) -> bool:
+            return (flag, value) in flag_value_pairs
+
+        def any_flag(flags: tuple[str, ...], value: str) -> bool:
+            return any((flag, value) in flag_value_pairs for flag in flags)
+
+        check(any_flag(("-f", "-F"), f"query={review_state.THREADS_QUERY}"),
               "graphql call passes the query constant")
-        check("-F" in graphql_args and "owner=iap" in graphql_args,
-              "graphql call passes owner as a variable")
-        check("-F" in graphql_args and "repo=hermes-guide" in graphql_args,
-              "graphql call passes repo as a variable")
-        check("-F" in graphql_args and "pr=448" in graphql_args,
-              "graphql call passes pr as a variable")
+        check(typed("-F", "owner=iap"),
+              "graphql call passes owner as a typed variable (-F)")
+        check(typed("-F", "repo=hermes-guide"),
+              "graphql call passes repo as a typed variable (-F)")
+        check(typed("-F", "pr=448"),
+              "graphql call passes pr as a typed variable (-F)")
         check(data["head"] == "abc123", "fetch reads the head SHA")
 
     if failures:
