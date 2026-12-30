@@ -33,7 +33,7 @@ __pycache__/
 .venv/
 venv/
 
-# uv.lock is intentionally not carried (see docs/agent/deep-ops.md:188);
+# uv.lock is intentionally not carried (see docs/agent/deep-ops.md#local-interpreter);
 # bare `uv run` can create one by accident.
 /uv.lock
 

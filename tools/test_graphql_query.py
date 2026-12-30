@@ -92,8 +92,19 @@ def main() -> int:
                 "after uses the endCursor variable, not an interpolated string",
             )
 
-    page_info = next((f for f in fields if f.name.value == "pageInfo"), None)
-    check(page_info is not None, "query contains pageInfo")
+    if threads is not None and getattr(threads, "selection_set", None) is not None:
+        page_info = next(
+            (
+                f
+                for f in threads.selection_set.selections
+                if isinstance(f, graphql.FieldNode)
+                and f.name.value == "pageInfo"
+            ),
+            None,
+        )
+    else:
+        page_info = None
+    check(page_info is not None, "query contains pageInfo on reviewThreads")
     if page_info is not None:
         page_fields = {
             f.name.value for f in iter_fields(page_info) if isinstance(f, graphql.FieldNode)
