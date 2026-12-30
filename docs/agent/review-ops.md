@@ -9,14 +9,23 @@ Before merging, all three facts must be true on the current head:
 
 - Qodo has a review verdict on the current head with no open findings.
 - Greptile has a review verdict on the current head with no open findings.
-- CodeRabbit has a **review record** on the current head with a clean verdict.
+- CodeRabbit has a **review record** on the current head with a clean verdict
+  (a review row, or a comment-only clean review: a `CodeRabbit` check-run on
+  the head with conclusion `success` and a non-no-op summary, plus a
+  CodeRabbit issue summary comment naming that head. The summary's full
+  `sourceCommitId` marker binds the head exactly and is primary; the
+  abbreviated `up to <sha>` is a fallback only when that marker is absent, and
+  then the comment must be created at or after the head's CodeRabbit check
+  start).
 
 An unresolved thread from any reviewer bot blocks the merge through
 `required_review_thread_resolution`, whatever that bot's verdict says.
 
 `mergeStateStatus: CLEAN` does not satisfy any fact. A CodeRabbit check with
 `conclusion: skipped` is **not a review**; treat it as "no review on this head"
-and run the trigger gate. A review row in state `DISMISSED` is not a record
+and run the trigger gate. A check with conclusion `success` whose summary is a
+no-op (`review skipped`, `rate limit`, `no reviewable files`) is not a review
+either. A review row in state `DISMISSED` is not a record
 either: a later push superseded it, so it is never a clean verdict. A missing
 fact is never a clean fact: it blocks the merge unless a maintainer
 authorization that names the missing fact is recorded in the PR summary. An
@@ -40,11 +49,12 @@ with file:line evidence, not implemented.
   miscited, or wrong for this repo. Cite the guard, test, or source that
   overrules it. Do not implement a fix just because a bot asked.
 - **Trigger etiquette.** At most one CodeRabbit trigger per (bot, head), posted
-  by a CODEOWNER. The request is `@coderabbitai review` (incremental); it may be
-  deferred on work-in-progress heads, but the head being merged needs a review
-  record. `full review` is not part of the normal flow. Do not post a second
-  trigger while one review is pending, and do not trigger again with no new
-  commits.
+  by a CODEOWNER, and only after Qodo and Greptile have both reviewed that head
+  with no review pending or open - never before the automatic reviewers. The
+  request is `@coderabbitai review` (incremental); it may be deferred on
+  work-in-progress heads, but the head being merged needs a review record.
+  `full review` is not part of the normal flow. Do not post a second trigger
+  while one review is pending, and do not trigger again with no new commits.
   A silent bot is "not heard", never "clean". Manual triggers are for silence
   only: Qodo auto-reviews, so post `/agentic_review` only when it has no review
   on the PR at all — never on a new head merely because the head changed (that
@@ -75,8 +85,10 @@ different surface, and each surface has a decoy.
 | Bot | Binding fact | Not evidence |
 |---|---|---|
 | Qodo | the sha in `Review updated until commit ...` | `updated_at` (it moves while the sha stays old), folded `Results up to commit` lines |
-| Greptile | the `Greptile Review` check-run on the head, the review's head sha, and the open-thread inventory | check `success` alone, a comment's mutable `commit_id` |
-| CodeRabbit | the check-run conclusion on the head and the summary's `up to` sha | a `skipped` check, a rate-limit notice, a `DISMISSED` row |
+| Greptile | the `Greptile Review` check-run on the head commit published by the `greptile-apps` app (read from `commits/<head>/check-runs`) whose output summary reports its review (`N files reviewed, M comments added`) plus the open-thread inventory; a head-bound review row, when Greptile posts one, is also a record | a check-run from another commit or app, a success check with an empty or evidence-free summary, a comment's mutable `commit_id` |
+| CodeRabbit | the `CodeRabbit` check-run published by the `coderabbitai` app (conclusion `success`, non-empty non-no-op summary) on the head and the newest CodeRabbit summary comment's full `sourceCommitId` (primary; an `up to` sha is a fallback only on a tagged summary when the full marker is absent and must be created after the head's CodeRabbit check). A summary is a non-reply comment carrying the `summarize by coderabbit.ai` tag or a full `sourceCommitId` marker; auto-generated replies and chat replies are never evidence; summaries are selected newest by `updated_at`; a rejected (stale) abbreviated summary is not displayed as the head | a `skipped` check, an empty or no-op check summary, a rate-limit notice, a `DISMISSED` row, a check from another app |
+
+A Qodo finding block is closed when its summary line carries Qodo's own status: `✓ Resolved` or `✗ Dismissed` (the dismissal reason, e.g. `<code>False positive</code>`, is kept in the state's `dismissed` list). A dismissed finding is not open, but it is not a clean verdict either unless the summary is head-bound and every finding is closed; quoted (`>`) summary lines are ignored, and a plain author reply never replaces the review summary. A technical GitHub review row in state `DISMISSED` stays excluded (it is never a record).
 
 ### Trigger gate (idempotent, head-bound) — run before every trigger
 
@@ -103,12 +115,21 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    recent pending trigger. Retain each review's commit, body, and state in the
    history so a full review is distinguishable from an incremental one. A
    trigger counts as pending for THIS head only if it was posted after the
-   head boundary (the earlier of the head commit's committer date and the
-   earliest check-run on the head SHA) and its body is the command itself
-   (a mention in prose is not a request); require that the comment body
-   starts with the command and that a matching review or check-run record
-   exists before classifying a trigger as accepted. Check issue comments
-   before any manual trigger:
+   head arrived on the PR and its body is the command itself (a mention in
+   prose is not a request): `review_state.py` reads the PR timeline, and a
+   trigger comment listed before the head commit's `PullRequestCommit` node
+   was meant for an earlier head (a commit can be dated before a request
+   that was made for the previous head and pushed after it). When the
+   timeline has no position for the comment, it falls back to the head
+   boundary (the earlier of the head commit's committer date and the
+   earliest check-run on the head SHA); verify a trigger's ownership
+   against PR history when the timestamp alone is ambiguous. The same
+   on-head trigger set decides whether a no-op CodeRabbit check counts as
+   the reply to a request on this head (an earlier head's trigger never
+   suppresses that). Require that
+   the comment body starts with the command and that a matching review or
+   check-run record exists before classifying a trigger as accepted. Check
+   issue comments before any manual trigger:
 
        REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
        HEAD_SHA=$(gh pr view <PR> --json headRefOid -q .headRefOid)
@@ -132,7 +153,15 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        gh api "repos/$REPO/pulls/<PR>/reviews?per_page=100" --paginate \
          --jq ".[] | select(.commit_id|startswith(\"$HEAD_SHA\")) | {user: .user.login, state, submitted_at}"
        gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" --paginate \
-         --jq ".check_runs[] | select(.name==\"CodeRabbit\") | {status, conclusion, completed_at}"
+         --jq ".check_runs[] | select(.name==\"CodeRabbit\" and .app.slug==\"coderabbitai\") | {status, conclusion, started_at, completed_at, summary: .output.summary}"
+       # CodeRabbit summary comments: a comment-only clean review has no
+       # review row; a summary (never an auto-generated reply) names the
+       # reviewed head via the full sourceCommitId marker (primary) or a tagged
+       # summary's `up to <short sha>` (printed with the same quoted-line and
+       # reply filters as review_state.py; `created_at` is the immutable time
+       # the freshness rule uses):
+       gh api "repos/$REPO/issues/<PR>/comments?per_page=100" --paginate \
+         --jq '.[] | select(.user.login=="coderabbitai[bot]") | (.body | split("\n") | map(select(test("^ *>") | not)) | join("\n")) as $own | select($own | contains("auto-generated reply by CodeRabbit") | not) | {created_at, updated_at, kind: (if ($own | contains("summarize by coderabbit.ai")) then "summary" else "other" end), sourceCommitId: ([$own | match("sourceCommitId[^0-9a-f]+(?<sha>[0-9a-f]{40})"; "g") | .captures[0].string] | last), up_to: ([$own | match("up to `?(?<sha>[0-9a-f]{4,40})`?"; "g") | .captures[0].string] | last)}' 
        # PR-wide history (never-reviewed decisions); body retained so a full
        # review (@coderabbitai full review) stays distinguishable from an
        # incremental (@coderabbitai review):
@@ -142,8 +171,16 @@ way to decide "should I trigger?". Run it before posting any trigger command.
        # whose body IS the command (starts with it, not a prose mention).
        # A trigger is pending only; classify it as accepted only when a
        # record for the SAME bot exists on this head: for CodeRabbit, a
-       # review row authored by it AND a `CodeRabbit` check-run whose
-       # conclusion is `success`; for Qodo, a review row or summary comment
+       # review row authored by it AND a `CodeRabbit` check-run from the
+       # `coderabbitai` app whose conclusion is `success` and whose
+       # `.output.summary` is not a no-op (`review skipped`, `rate limit`,
+       # `no reviewable files`) - or, for a comment-only review with no
+       # findings (which posts no review row), that check-run plus a
+       # non-reply summary comment naming this head: the full `sourceCommitId`
+       # marker (primary), or, only on a tagged summary when that marker is
+       # absent, `up to <sha>` with the comment created at or after the
+       # check's `started_at`. Replies are never evidence; the newest summary
+       # by `updated_at` is used. For Qodo, a review row or summary comment
        # from its login. A `skipped`, `neutral`, `cancelled` or failed
        # check-run is not acceptance, and another bot's review row is not
        # acceptance either:
@@ -151,6 +188,13 @@ way to decide "should I trigger?". Run it before posting any trigger command.
          --jq ".[] | select(.created_at > \"$HEAD_DATE\") \
                | select(.body | test(\"^(@coderabbitai (full )?review|/agentic_review)([[:space:]]|$)\")) \
                | {user: .user.login, created_at, body: .body[0:80]}" 
+       # Timeline ownership (when the timestamp boundary is ambiguous): a
+       # comment listed before the head commit's PullRequestCommit node was
+       # posted before that head arrived on the PR.
+       gh api graphql --paginate \
+         -f query='query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){timelineItems(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on IssueComment{databaseId createdAt} ... on PullRequestCommit{commit{oid}}}}}}}' \
+         -F owner=iap -F repo=hermes-guide -F pr=<PR> \
+         --jq '.data.repository.pullRequest.timelineItems.nodes[] | if .__typename=="IssueComment" then "comment \(.databaseId) \(.createdAt)" elif .__typename=="PullRequestCommit" then "commit \(.commit.oid)" else empty end'
 
 3. Decide by this table — trigger only in the "trigger" rows:
 
@@ -159,9 +203,10 @@ way to decide "should I trigger?". Run it before posting any trigger command.
    | Qodo (auto-reviews) | wait — it reviews on its own | wait — never trigger over a pending review | do not trigger; triage findings or accept clean |
    | Greptile (auto-reviews) | wait — it reviews on its own; escalate if no check-run 15 min after the head boundary | wait | do not trigger; triage its threads |
    | `/agentic_review` | trigger ONLY if the PR-wide history shows Qodo has never reviewed (silent) AND no trigger is already pending | do not trigger | do not trigger — head already reviewed |
-   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo's findings are resolved and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
+   | `@coderabbitai review` (incremental) | trigger once, by a CODEOWNER, when Qodo and Greptile are clean on this head and no request for this head is in flight | do not trigger | do not trigger for this head; after fixes land a NEW head, run the gate again and trigger once for that head |
    | `@coderabbitai full review` | not part of the normal flow; a coverage gap escalates to the owner (a second request on one head is still spam) | do not trigger | do not trigger |
    | CodeRabbit check `skipped` | **No review.** An unqueued check with no trigger on this head is the normal first state (automatic reviews are off): request the one review. If a trigger was refused with a reset time, retry once at `reset_at` only if the head is unchanged. Otherwise record it and wait for a new head or escalate. `skipped` is never a clean verdict | do not trigger while a request is pending | do not trigger |
+   | CodeRabbit check `success` with a no-op summary (`check-noop`) | **No review.** Applies even when a head-bound review row exists (open threads and blocking reviews still take precedence). An unqueued head is the normal first state: request the one review (`TRIGGER_CODERABBIT_ONCE`). After a CodeRabbit trigger on this head, `next_action` returns `ESCALATE_CODERABBIT` instead of waiting only when the no-op check started at or after the newest `@coderabbitai` trigger; a check that started before the request (even if it finished after it) keeps waiting for the requested run, and `/agentic_review` (a Qodo request) is not a CodeRabbit trigger (a refused request's single reset-timed retry still returns `TRIGGER_CODERABBIT_ONCE`, unless a successful non-no-op check has already served a review, in which case record-mismatch keeps waiting). A no-op summary is never a clean verdict, and a success check with an empty summary is not a review either | do not trigger while a request is pending | do not trigger; escalate with the check summary |
 
 4. Spam rules (the reason PR #429 collected five `/agentic_review` posts on one
    head):
@@ -182,20 +227,56 @@ way to decide "should I trigger?". Run it before posting any trigger command.
      CODEOWNER requests `@coderabbitai review` (incremental) for new changes,
      never `full review`, and proceeds when the CodeRabbit check completes clean
      on the current head.
+   - A notice is not a review either. A rate-limit reply, a billing/trial
+     notice (`Your Qodo trial ends soon`), and a `skipped` check all record *no
+     review*: classify them as waiting states, never as a verdict or a decline.
+     A `CHANGES_REQUESTED` review superseded by a later push is likewise not a
+     current verdict (see the head-binding table).
    - A trigger comment is not a review. Wait for that bot's own record on this
      head (CodeRabbit: its review row plus a `CodeRabbit` check-run with
-     conclusion `success`; Qodo: a review row or summary comment from its
-     login). A `skipped` check is a rate limit or a refusal, not a review:
-     record it, do not re-trigger on the same head, and escalate or wait for a
-     new head. Poll with the step-2 commands; do not re-post to "check"
-     whether it ran.
+     conclusion `success` and a non-no-op summary, or - for a comment-only
+     review with no findings, which posts no review row - that check-run plus
+     a summary comment naming this head: the full `sourceCommitId` marker, or,
+     only when that marker is absent, `up to <sha>` with the comment created
+     at or after the check's `started_at`; Qodo: a review row or summary
+     comment from its login).
+   - A `skipped` check is not a review, and its meaning depends on the trigger
+     history. With automatic reviews off and no trigger on this head, it is the
+     normal unqueued state: once Qodo and Greptile are clean on the head,
+     request the one review (the trigger table below). After a trigger, it can
+     be a rate limit or a refusal: classify from the reset reply, record it,
+     and do not re-post while a review is pending or after it was served. A
+     refused request (rate-limit reply with a reset time) gets at most one
+     retry at `reset_at`, only while the head is unchanged - see "Rate limits:
+     retry timing" - never a second retry on the same head; otherwise wait for
+     a new head or escalate. `next_action` withholds `TRIGGER_CODERABBIT_ONCE`
+     while Qodo or Greptile is not clean on the head and allows that one retry
+     only after the reset. Poll with the step-2 commands; do not re-post to
+     "check" whether it ran.
    - A silent bot is "not heard," never "clean," and never a reason to
      re-trigger. Classify before escalating: (a) trigger present and no
      check-run for this head - not consumed (author not a CODEOWNER,
-     malformed command, bot down); (b) check-run `success` but no review row -
-     record mismatch; (c) check-run `skipped`/`neutral` - rate limit or
-     refusal; (d) nothing at all - wait one polling window (default 15
-     minutes) first. Only (a)-(c) escalate; (d) waits.
+     malformed command, bot down); (b) `CodeRabbit` check-run from the
+     `coderabbitai` app with conclusion `success` and a non-no-op summary but
+     no review row - record mismatch unless the newest CodeRabbit summary
+     comment binds this head (a summary is a non-reply comment carrying the
+     `summarize by coderabbit.ai` tag or a full `sourceCommitId` marker;
+     auto-generated replies and chat replies are never evidence): its full
+     `sourceCommitId` marker matches it, or, only on a tagged summary when
+     that marker is absent, its `up to <sha>` prefix matches and the comment
+     was created at or after the head's CodeRabbit check `started_at` (a
+     comment-only review with no findings posts no review row;
+     `review_state.py` treats that as clean); (c) check-run `skipped`/`neutral`
+     or a no-op `success` summary (`check-noop`) - not queued (auto review
+     off), rate limit, or refusal; (d) nothing at all - wait one polling
+     window (default 15 minutes) first. Only (a)-(c) escalate; (d) waits.
+     With a trigger on the head, a `check-noop` state makes `next_action`
+     return `ESCALATE_CODERABBIT`, unless the request was refused and the
+     single reset-timed retry applies (`TRIGGER_CODERABBIT_ONCE`, unless a
+     successful non-no-op check has already served a review) or the no-op
+     check started before the newest CodeRabbit trigger (it is not the reply
+     to the request, so keep waiting; `/agentic_review` is not a CodeRabbit
+     trigger); with no trigger it returns `TRIGGER_CODERABBIT_ONCE`.
 
 ## Follow-up review rounds
 
@@ -211,11 +292,13 @@ All of these hold. The trigger gate is necessary, not sufficient:
 
 1. No commit on the head for 10 minutes, or the round is explicitly closed in
    the ledger.
-2. CI finished, with the required contexts (`gate`, `CodeQL`) successful. A
+2. CI finished, with the required contexts (`gate`, `Analyze (actions)`)
+   successful. A
    review of a red head reviews code that will change.
-3. The branch is not behind `master`. Merge or rebase **before** the round,
+3. The branch is not behind `master`. Merge the base **before** the round,
    never after: a merge commit invalidates the review and costs the next
-   credit.
+   credit. Never rebase while `required_signatures` is enforced - a rebase
+   rewrites the signed commits.
 4. Every finding of the previous round has a disposition (thread reply with a
    fix sha or a reasoned decline). The next pass re-reports anything left
    undispositioned.
@@ -225,8 +308,8 @@ All of these hold. The trigger gate is necessary, not sufficient:
 
 - One credit per round, one round per batch of fixes: the commits answering
   one review, pushed together.
-- Fold cheap heads into the next round: a docs tweak, a typo, a rebase earns
-  its own round only when it is the last change before merge.
+- Batch minor fixes and any required base merge before the next round.
+  Request a separate review only if this is the final change before merge.
 - Never rebase or merge between the last review and the merge. If the branch
   must move, the round restarts.
 - At most one CodeRabbit trigger in flight per PR, and at most two across all
@@ -250,8 +333,15 @@ credit. The requester's CODEOWNER status is an identity, not a queue slot.
 A trigger over the cap is answered with "Next included review available in N
 minutes". The window rolls, so N changes per attempt.
 
-1. `reset_at = reply.created_at + N minutes + 2 minutes`, recorded in UTC.
-   The relative string is not a record.
+1. Record the newest notice time plus the stated wait and a two-minute
+   buffer as `reset_at` in UTC. Use `created_at` for a dedicated refusal,
+   even after edits. CodeRabbit can add a warning to a previous summary
+   marked `summarize by coderabbit.ai`. For that summary use `updated_at`
+   if later than `created_at`. Compare these notice times across comments.
+   If they tie, wait for the later reset.
+   Ignore quoted notices and summary tags in auto-generated chat replies.
+   Keep the warning blockquote in a review summary, where CodeRabbit posts
+   the actual wait.
 2. No trigger before `reset_at`: one inside the window posts another limit
    comment and no review.
 3. At `reset_at`, retry once, and only if the head is still settled. A
@@ -261,6 +351,11 @@ minutes". The window rolls, so N changes per attempt.
    `no-response`: record it and stop. Observed: reply in 10 s, review 6-8 min
    after trigger; some triggers produced no record at all.
 5. A second limit reply replaces `reset_at`; keep the earlier row.
+6. A retry can be refused again: the observed allowance here is roughly one
+   CodeRabbit review per hour, shared by every open PR. Probe with
+   `@coderabbitai rate limit` (a chat command, not a review trigger) while
+   waiting instead of re-posting early, and keep at most the single guarded
+   retry of step 3 queued for the window.
 
 ### Review ledger
 
@@ -279,7 +374,7 @@ never re-posted. It is the shared record across sessions and hosts. One row per
 ```
 
 - `bound` is the head the bot's own record names (Qodo's summary line,
-  Greptile's review/check, CodeRabbit's summary `up to`). `bound` different from
+  Greptile's review/check, CodeRabbit's summary `sourceCommitId` or `up to`). `bound` different from
   `head` is a stale row, whatever the verdict says.
 - `attempt` is `1` for the first trigger and `2` for the single retry after a
   refusal. A retry appends a row; it never overwrites the earlier one.
@@ -288,10 +383,12 @@ never re-posted. It is the shared record across sessions and hosts. One row per
 - `findings` is `x fixed / y declined / z open`; `disposition` links the round
   summary.
 - `verdict` is `clean`, `findings`, `carried`, `waiting`, `rate-limited`,
-  `check-skipped`, `no-response` or `superseded`. `superseded` covers a
+  `check-skipped`, `check-noop`, `no-response` or `superseded`. `superseded` covers a
   `DISMISSED` review row: a push dismissed it, so it is never a clean verdict.
 - A `skipped` check is "not queued" and is recorded as `check-skipped`, never
   as a verdict.
+- A `success` check with a no-op summary (`review skipped`, `rate limit`,
+  `no reviewable files`) is recorded as `check-noop`, never as a verdict.
 - The pre-merge cross-check requires a `clean` row for the current head from
   each of Qodo, Greptile and CodeRabbit, or an `authorized-gap` row whose
   missing fact matches the maintainer authorization recorded in the PR summary.
@@ -324,6 +421,21 @@ each head (manual `/agentic_review` only when Qodo has never reviewed the PR).
 Mention `@coderabbitai` for follow-up chat. See the
 [command reference](https://docs.coderabbit.ai/reference/review-commands).
 
+With `reviews.auto_approvals.enabled: false`, CodeRabbit submits its review as
+a comment instead of a request-changes block, so `reviewDecision` can stay
+empty even when it has findings. `reviews.request_changes_workflow` is a legacy
+alias for the same setting: CodeRabbit reads it as
+`reviews.auto_approvals.enabled`, and setting both to different values turns
+Automatic Approvals off and reports a configuration error. Unresolved threads
+still gate the merge through `required_review_thread_resolution` - read the
+review's threads and summary, not the PR's review decision. A standing
+`CHANGES_REQUESTED` review from CodeRabbit on the current head stays blocking
+until the review is dismissed or the head changes: a later `COMMENTED` review
+does not clear it, and with Automatic Approvals off CodeRabbit will not approve
+to clear it. Pushing a new head only drops the old review from this tool's
+current-head set; it does not by itself clear GitHub's review state, so check
+`mergeStateStatus: CLEAN` separately before merging.
+
 A `CodeRabbit` check in the `skipped` state (`gh pr checks` displays it as `skipping`) is the expected state with
 automatic review off — observed on PR #427 with `auto_review: false` and no
 review queued. In that state it records that no pass was queued and the review
@@ -341,9 +453,9 @@ metadata and static-analysis tools; suppress the extra PR-description summary,
 diagrams, effort estimate, and poem. The file also disables docstring generation
 and the generic docstring-percentage check, since that threshold is not a repo
 requirement. Incorrect or missing contract documentation still merits review.
-Automatic approvals are on, limited to low merge and security risk (a Moderate
-merge-risk rating withholds approval); the built-in finishing-touch code
-generators are off.
+Automatic approvals are off, so CodeRabbit comments on findings instead of
+requesting changes (see the request-changes note above); the built-in
+finishing-touch code generators are off.
 Issue enrichment stays enabled independently; issue planning stays disabled.
 
 `AGENTS.md` is detected automatically; `CONTRIBUTING.md` is explicitly included
@@ -358,7 +470,7 @@ and [path instructions](https://docs.coderabbit.ai/configuration/path-instructio
 Verify on a PR after the configuration is available to CodeRabbit:
 
 1. Post `@coderabbitai configuration` and check the source annotations: manual
-   reviews, manual incremental reviews, approvals on (risk-limited), web search
+   reviews, manual incremental reviews, approvals off (comment-only), web search
    on, and this file's path instructions. Investigate global overrides if they
    differ.
 2. Run `@coderabbitai review`; inspect reviewed commits, skipped files, and
@@ -428,10 +540,10 @@ with the verification line (tests, gates, mypy/CI as applicable):
 
 ## Branch protection
 
-`master` is gated by a **ruleset** named `Master` (target `branch`, condition
+`master` is gated by a **ruleset** named `Default` (target `branch`, condition
 `refs/heads/master`), not by the older branch-protection API. Two required
-status-check contexts gate every merge: **`CodeQL`** and **`gate`** — and they
-are satisfied by *different* reporters, which is the trap this section exists to
+status-check contexts gate every merge: **`gate`** and **`Analyze (actions)`**
+— and they are satisfied by *different* reporters, which is the trap this section exists to
 name. The rest of the ruleset is policy, not checks. Inspect it with:
 
 ```bash
@@ -440,12 +552,30 @@ gh api "repos/$REPO/rulesets" --jq '.[] | {name,target,enforcement,bypass_actors
 gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
 ```
 
+`python tools/review_state.py --verify-ruleset` compares every active branch ruleset
+whose ref conditions cover `master` (literal refs, fnmatch patterns, `~ALL`,
+`~DEFAULT_BRANCH`, and exclusions) against the built-in baseline in
+`tools/review_state.py` (`RULESET_REQUIRED_RULES`, `RULESET_EXPECTED_CONTEXTS`,
+`RULESET_EXPECTED_SCANNERS`, `RULESET_EXPECTED_BYPASS`, plus the approval and
+thread-resolution expectations). That baseline mirrors the facts documented in
+this section: name, active enforcement, required contexts and their integration
+ids, required rules, `CodeQL` as a `code_scanning` tool, approval and
+thread-resolution settings, the literal `refs/heads/master` include, and the
+single bypass actor. The command compares the live ruleset with the Python
+baseline, not with this prose - a documented policy change must update both
+`docs/agent/review-ops.md` and the constants in `tools/review_state.py`.
+A passing comparison prints one `OK:` line on stdout and exits 0; each
+mismatch prints `FAIL: ...` on stderr and the command exits 1; a read error
+prints `ERROR: ...` on stderr and exits 2.
+
 - **The required `gate` context is a commit _status_, not a check run.** The
   ruleset's `required_status_checks` entry named `gate` is satisfied only by a
   commit status carrying that context; a GitHub Actions check run of the same
   name does **not** satisfy it (#292, proven by bisecting the live ruleset on
-  #291). `CodeQL` is the opposite: it reports from the `github-advanced-security`
-  app and satisfies its entry as a check run. `ci.yml` therefore does both for
+  #291). `Analyze (actions)` is the opposite: a check run reported by the
+  GitHub Actions app (integration 15368). `CodeQL` is a third thing - the
+  `github-advanced-security` check run is not a required context; the ruleset's
+  `code_scanning` rule enforces CodeQL separately. `ci.yml` therefore does both for
   the gate — the `gate` job (a check run, what a human reads) collapses the whole
   reusable workflow, every matrix leg plus the `legacy-mac` tier, into one
   verdict, and a publish step posts `context=gate` as a commit status, which is
@@ -478,9 +608,10 @@ gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
   requirement before blaming a thread — and never clear a block by resolving a
   thread nobody answered; reply with evidence and wait for the bot's
   accept/decline. Never manually resolve it.
-- **The maintainer holds a scoped bypass.** A single `User` bypass actor with
-  `bypass_mode: pull_request` lets the maintainer merge a PR past an unresolved
-  thread. It is pull-request-scoped on purpose: it does not open a path around
+- **The maintainer holds a scoped bypass.** A single repository-role bypass
+  actor (repository admin, `RepositoryRole` actor_id 5) with
+  `bypass_mode: pull_request` lets the maintainer merge a PR past an
+  unresolved thread. It is pull-request-scoped on purpose: it does not open a path around
   `required_signatures` or `non_fast_forward` for a direct push to `master`. It
   is a stuck-thread escape hatch, not a way past triage — resolve or decline the
   thread with evidence first, as the pre-merge cross-check requires.
@@ -488,10 +619,10 @@ gh api "repos/$REPO/rulesets/<id>" --jq '.rules[] | {type}'
   the run object alone does not prove it.** An unassociated duplicate carries
   `pull_requests: []`, `run_attempt: 1` and no check-run annotation. That is a
   signature, not evidence that the commit never reported: this repo requires
-  the `CodeQL` check run and the `gate` commit status, and both exist per SHA.
-  Confirm them before treating the failure as cosmetic —
+  the `Analyze (actions)` check run and the `gate` commit status, and both exist
+  per SHA. Confirm them before treating the failure as cosmetic —
   `gh api repos/iap/hermes-guide/commits/<sha>/status` must show `gate:
-  success`, and `.../check-runs` must show `CodeQL: success`. Observed
+  success`, and `.../check-runs` must show `Analyze (actions): success`. Observed
   2026-10-22 on `CI`, `validate-claim` and `label-pr-metadata`: empty
   `pull_requests`, while the same SHA carried both required records from the
   real runs. If either record is missing, the duplicate is unexplained — do not
@@ -628,8 +759,8 @@ merge decision time, on the current head:
    audit trail. A follow-up issue is the right home for a defect in already
    merged code, never for unmerged code.
 4. **Verdict.** Report: checks (all pass, none pending), threads
-   (N unresolved, classified), CodeRabbit (clean on this head
-   exception), Qodo (verdict on this head or not heard), Greptile (verdict on
+   (N unresolved, classified), CodeRabbit (clean on this head, or the recorded
+   authorization), Qodo (verdict on this head or not heard), Greptile (verdict on
    this head or not heard), `mergeStateStatus`, and the authorization. If
    any element is missing, the verdict is "blocked" — name the element, do
    not average past it.

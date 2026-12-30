@@ -47,6 +47,45 @@ def case_tag_key_non_digit():
     assert _tag_key("v1.2.abc") == (1, 2, 0)
 
 
+def case_tag_family_calver():
+    assert mod.tag_family("v2026.8.16") == "calver"
+    assert mod.tag_family("v2026.9.24") == "calver"
+    assert mod.tag_family("v2026.8.16.2") == "calver"
+
+
+def case_tag_family_semver():
+    assert mod.tag_family("v0.23.4") == "semver"
+    assert mod.tag_family("v1.1.0") == "semver"
+    assert mod.tag_family("v1.2.0+canary.20261201T000000Z") == "semver"
+
+
+def case_tag_key_across_families_is_not_an_order():
+    # The legacy CalVer series outranks every SemVer tag numerically, which is
+    # why tag_family gates the comparisons in verify_ci_pin.
+    assert _tag_key("v2026.9.24") > _tag_key("v1.1.0")
+    assert mod.tag_family("v2026.9.24") != mod.tag_family("v1.1.0")
+
+
+def case_release_tags_skip_prerelease_and_peeled():
+    stdout = (
+        "a\trefs/tags/v1.1.0\n"
+        "b\trefs/tags/v1.2.0+canary.20261224T000000Z\n"
+        "c\trefs/tags/v0.0.1+channel.20261116T092601Z.43839687721\n"
+        "d\trefs/tags/v2026.9.24^{}\n"
+        "e\trefs/tags/v2026.9.24\n"
+        "f\trefs/tags/not-a-tag\n"
+    )
+    assert mod._release_tags(stdout) == ["v1.1.0", "v2026.9.24"]
+
+
+def case_latest_upstream_tag_per_family():
+    tags = ["v0.23.4", "v1.1.0", "v2026.9.24"]
+    assert mod.latest_upstream_tag("semver", tags) == "v1.1.0"
+    assert mod.latest_upstream_tag("calver", tags) == "v2026.9.24"
+    assert mod.latest_upstream_tag(None, tags) == "v2026.9.24"
+    assert mod.latest_upstream_tag("semver", []) is None
+
+
 def case_cap_chars_under_limit():
     saved = (os.environ.get("DRIFT_NO_CAP"), os.environ.get("DRIFT_DRY_RUN"))
     os.environ.pop("DRIFT_NO_CAP", None)

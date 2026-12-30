@@ -63,8 +63,9 @@ SESSION_PREFIXES = ("/",)
 # Flags are the command's own options (`hermes guide --help` takes -h plus
 # --fast and --json); globals apply on top.
 PLUGIN_COMMANDS = {
-    "guide": ({"config", "mcp", "skills", "commands", "hooks", "plugins",
-               "memories", "sessions", "storage", "update", "gateway", "dashboard"}, {"--fast", "--deep", "--json", "--update"}),
+    "guide": ({"config", "context", "mcp", "skills", "commands", "hooks", "plugins",
+               "memories", "sessions", "storage", "update", "gateway", "dashboard", "display"},
+              {"--fast", "--deep", "--json", "--update"}),
 }
 
 

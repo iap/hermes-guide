@@ -10,8 +10,13 @@ ls-remote failures — exit codes and transport exceptions — in the pin check,
 and (g) find the install pin wherever the workflow files keep it,
 ignoring unrelated or commented-out clones, and (h) require every pinned
 plugin sub-category to be a real upstream directory, treating a failed
-lookup as a transport error rather than a finding. Each case below pins one
-of those behaviors.
+lookup as a transport error rather than a finding, and (i) read every
+workflow's install pin (including a quoted, backslash-continued clone line),
+compare each pin with the newest release in its tag family (a legacy CalVer
+pin is reported once SemVer releases exist), honor an explicit
+`# drift-pin-hold: <reason>` marker, ignore canary tags, and fail closed
+when the listing is empty or a pin's family has no tag. Each case below pins
+one of those behaviors.
 
 No network, no `gh` CLI, no upstream clone: git/gh are monkeypatched.
 
@@ -339,44 +344,58 @@ def case_ls_remote_retries_transport_exceptions(mod):
 
 
 def case_pin_reads_the_real_tree(mod):
-    """The pin lookup finds the real pin wherever the workflows keep it.
+    """The pin lookup finds every real pin wherever the workflows keep it.
 
     The CI split (#128) moved the `git clone --branch` line from ci.yml to
-    reusable-ci.yml: a lookup that reads one hardcoded filename returns None
-    here and fails this case. The workflows dir is patched to an absolute
-    path so the check does not depend on the runner's working directory.
+    reusable-ci.yml, and dogfood.yml splits its clone over two lines with a
+    quoted tag: a lookup that reads one hardcoded filename, or only one line,
+    returns None here and fails this case. The workflows dir is patched to an
+    absolute path so the check does not depend on the runner's working
+    directory.
     """
     workflows = REPO / ".github" / "workflows"
     with mock.patch.object(mod, "WORKFLOWS_DIR", workflows):
-        pinned = mod.read_pinned_tag()
-    assert pinned is not None, (
+        pins = mod.read_pinned_tags()
+    assert pins, (
         "no install pin found in the repository's real workflows - the lookup "
         "must scan .github/workflows/, not one hardcoded file"
     )
-    texts = "\n".join(p.read_text(encoding="utf-8") for p in workflows.glob("*.y*ml"))
-    is_tag = pinned.startswith("v") and pinned[1].isdigit()
-    is_sha = bool(re.fullmatch(r"[0-9a-f]{40}", pinned))
-    assert is_tag or is_sha, f"unexpected pin shape: {pinned!r}"
-    if is_tag:
-        assert f"--branch {pinned} " in texts, (
-            f"lookup returned {pinned!r}, which no workflow file actually clones"
-        )
-    else:
-        assert pinned in texts, (
-            f"lookup returned {pinned!r}, which no workflow file actually fetches"
-        )
-    print(f"OK: pin lookup reads the real workflow tree (found {pinned})")
+    names = [name for name, _, _ in pins]
+    assert len(names) == len(set(names)), f"at most one pin per workflow file: {pins}"
+    for name, pin, hold in pins:
+        texts = (workflows / name).read_text(encoding="utf-8")
+        is_tag = pin.startswith("v") and pin[1:2].isdigit()
+        is_sha = bool(re.fullmatch(r"[0-9a-f]{40}", pin))
+        assert is_tag or is_sha, f"unexpected pin shape: {pin!r}"
+        if is_tag:
+            assert (f"--branch {pin} " in texts
+                    or f'--branch "{pin}" ' in texts), (
+                f"lookup returned {pin!r}, which {name} does not clone"
+            )
+        else:
+            assert pin in texts, (
+                f"lookup returned {pin!r}, which {name} does not fetch"
+            )
+    assert "dogfood.yml" in names and "reusable-ci.yml" in names, (
+        f"both workflow pins must be found (dogfood's is quoted and continued): {pins}"
+    )
+    by_name = {name: (pin, hold) for name, pin, hold in pins}
+    assert by_name["dogfood.yml"][1] is None, "dogfood is not on a recorded hold"
+    assert by_name["reusable-ci.yml"][1], (
+        "the reusable-ci CalVer pin is held explicitly with a drift-pin-hold marker"
+    )
+    print(f"OK: pin lookup reads the real workflow tree (found {pins})")
 
 
 def case_pin_absent_fails_closed(mod):
-    """No `git clone --branch` line anywhere -> None, and verify_ci_pin errors."""
+    """No `git clone --branch` line anywhere -> [], and verify_ci_pin errors."""
     td = Path(tempfile.mkdtemp())
     try:
         wf = td / "workflows"
         wf.mkdir()
         (wf / "ci.yml").write_text("on: push\n", encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() is None, "absent pin must return None"
+            assert mod.read_pinned_tags() == [], "absent pin must return []"
             mismatches, error = mod.verify_ci_pin()
         assert mismatches == [], f"absent pin must not produce findings: {mismatches}"
         assert error and "could not read" in error, f"absent pin must surface an error: {error!r}"
@@ -386,24 +405,26 @@ def case_pin_absent_fails_closed(mod):
 
 
 def case_pin_conflict_fails_closed(mod):
-    """Conflicting pins across workflow files -> None, never a coin flip."""
+    """Conflicting pins inside one workflow file -> None, never a coin flip."""
     td = Path(tempfile.mkdtemp())
     try:
         wf = td / "workflows"
         wf.mkdir()
         (wf / "a.yml").write_text(
             "git clone --depth 1 --branch v2026.1.1 "
-            "https://github.com/NousResearch/hermes-agent.git d\n",
-            encoding="utf-8")
-        (wf / "b.yml").write_text(
+            "https://github.com/NousResearch/hermes-agent.git d\n"
             "git clone --depth 1 --branch v2026.2.2 "
-            "https://github.com/NousResearch/hermes-agent.git d\n",
+            "https://github.com/NousResearch/hermes-agent.git e\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() is None, "conflicting pins must return None"
+            assert mod.read_pinned_tags() is None, "conflicting pins must return None"
+            mismatches, error = mod.verify_ci_pin()
+        assert mismatches == [] and error and "could not read" in error, (
+            f"conflicting pins in one file must fail closed: {mismatches!r} {error!r}"
+        )
     finally:
         shutil.rmtree(td)
-    print("OK: conflicting pins fail closed")
+    print("OK: conflicting pins in one workflow file fail closed")
 
 
 def case_pin_ignores_unrelated_clones(mod):
@@ -426,7 +447,7 @@ def case_pin_ignores_unrelated_clones(mod):
             "git clone --depth 1 --branch main https://example.test/tools.git d\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() == "v2026.9.24", (
+            assert mod.read_pinned_tags() == [("reusable-ci.yml", "v2026.9.24", None)], (
                 "an unrelated shallow clone must not hide the Hermes pin")
     finally:
         shutil.rmtree(td)
@@ -453,7 +474,7 @@ def case_pin_ignores_commented_clones(mod):
             "https://github.com/NousResearch/hermes-agent.git d\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() == "v2026.9.24", (
+            assert mod.read_pinned_tags() == [("reusable-ci.yml", "v2026.9.24", None)], (
                 "a commented-out clone must not hide the Hermes pin")
     finally:
         shutil.rmtree(td)
@@ -479,7 +500,7 @@ def case_pin_prose_mention_blesses_nothing(mod):
             f"git fetch -q --depth 1 origin {_SHA2}\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() is None, (
+            assert mod.read_pinned_tags() == [], (
                 "prose mention + unrelated SHA must not form a pin")
     finally:
         shutil.rmtree(td)
@@ -504,7 +525,7 @@ def case_pin_unrelated_sha_fetch_ignored(mod):
             f"git fetch -q --depth 1 other {_SHA2}\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() == _SHA, (
+            assert mod.read_pinned_tags() == [("reusable-ci.yml", _SHA, None)], (
                 "unrelated SHA fetch must not hide the Hermes pin")
     finally:
         shutil.rmtree(td)
@@ -528,7 +549,7 @@ def case_pin_inline_comment_blesses_nothing(mod):
             "https://github.com/NousResearch/hermes-agent.git\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() is None, (
+            assert mod.read_pinned_tags() == [], (
                 "inline-commented remote must not bless an unrelated SHA")
     finally:
         shutil.rmtree(td)
@@ -555,7 +576,7 @@ def case_pin_checkout_scoped_remotes(mod):
             f"git -C other fetch -q --depth 1 origin {_SHA2}\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() == _SHA, (
+            assert mod.read_pinned_tags() == [("reusable-ci.yml", _SHA, None)], (
                 "cross-checkout fetch must not hide the Hermes pin")
     finally:
         shutil.rmtree(td)
@@ -577,31 +598,30 @@ def case_pin_reads_fetch_sha(mod):
             f"git -C d fetch -q --depth 1 origin {_SHA}\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() == _SHA, "fetch-SHA pin must be recognized"
+            assert mod.read_pinned_tags() == [("reusable-ci.yml", _SHA, None)], \
+                "fetch-SHA pin must be recognized"
     finally:
         shutil.rmtree(td)
     print("OK: fetch-SHA pin is recognized")
 
 
 def case_pin_mixed_forms_conflict(mod):
-    """A tag pin in one file and a SHA pin in another -> None, never a pick."""
+    """A tag pin and a SHA pin in the same file -> None, never a pick."""
     td = Path(tempfile.mkdtemp())
     try:
         wf = td / "workflows"
         wf.mkdir()
         (wf / "a.yml").write_text(
             "git clone --depth 1 --branch v2026.9.24 "
-            "https://github.com/NousResearch/hermes-agent.git d\n",
-            encoding="utf-8")
-        (wf / "b.yml").write_text(
+            "https://github.com/NousResearch/hermes-agent.git d\n"
             "git remote add origin https://github.com/NousResearch/hermes-agent.git\n"
             f"git fetch -q --depth 1 origin {_SHA}\n",
             encoding="utf-8")
         with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
-            assert mod.read_pinned_tag() is None, "mixed pin forms must return None"
+            assert mod.read_pinned_tags() is None, "mixed pin forms must return None"
     finally:
         shutil.rmtree(td)
-    print("OK: mixed tag/SHA pins fail closed")
+    print("OK: mixed tag/SHA pins in one file fail closed")
 
 
 def case_pin_sha_skips_tag_freshness(mod):
@@ -622,6 +642,428 @@ def case_pin_sha_skips_tag_freshness(mod):
     finally:
         shutil.rmtree(td)
     print("OK: SHA pin skips tag freshness without error")
+
+
+def case_pin_multiline_and_quoted_clone(mod):
+    """A backslash-continued clone line with a quoted tag (dogfood.yml's shape) is a pin."""
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "dogfood.yml").write_text(
+            "      - name: Install Hermes Agent\n"
+            "        run: |\n"
+            '          git clone --depth 1 --branch "v0.23.4" \\\n'
+            '            https://github.com/NousResearch/hermes-agent.git "$HERMES_HOME/hermes-agent"\n',
+            encoding="utf-8")
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf):
+            pins = mod.read_pinned_tags()
+        assert pins == [("dogfood.yml", "v0.23.4", None)], (
+            f"the quoted, continued dogfood pin must be read, got {pins!r}")
+    finally:
+        shutil.rmtree(td)
+    print("OK: backslash-continued quoted clone line is read")
+
+
+def case_pin_multiple_files_checked_independently(mod):
+    """Each workflow's pin is checked independently; an explicit hold silences only its file."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(
+            "# drift-pin-hold: issue #204\n"
+            "git clone --depth 1 --branch v2026.9.24 "
+            "https://github.com/NousResearch/hermes-agent.git d\n",
+            encoding="utf-8")
+        (wf / "dogfood.yml").write_text(
+            'git clone --depth 1 --branch "v0.23.4" \\\n'
+            "  https://github.com/NousResearch/hermes-agent.git d\n",
+            encoding="utf-8")
+        listing = (
+            "a\trefs/tags/v0.23.4\n"
+            "b\trefs/tags/v1.1.0\n"
+            "c\trefs/tags/v2026.9.24\n"
+        )
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf), \
+             mock.patch.object(mod, "_run_ls_remote", return_value=_Proc(listing)):
+            pins = mod.read_pinned_tags()
+            mismatches, error = mod.verify_ci_pin()
+        assert pins == [("dogfood.yml", "v0.23.4", None),
+                         ("reusable-ci.yml", "v2026.9.24", "issue #204")], pins
+        assert error is None, f"an ls-remote listing must not error: {error!r}"
+        assert len(mismatches) == 1, f"only the stale pin is a finding: {mismatches!r}"
+        assert "dogfood.yml" in mismatches[0] and "v0.23.4" in mismatches[0] \
+            and "v1.1.0" in mismatches[0] and "semver" in mismatches[0], mismatches[0]
+        assert "reusable-ci.yml" not in mismatches[0], (
+            "the held CalVer pin must not be reported")
+    finally:
+        shutil.rmtree(td)
+    print("OK: per-file pins are checked independently and an explicit hold silences one")
+
+
+def case_canary_tags_do_not_outrank_releases(mod):
+    """Canary/build tags are not releases; a newer canary must not flag a current pin."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    listing = (
+        "a\trefs/tags/v1.1.0\n"
+        "b\trefs/tags/v1.2.0+canary.20261224T000000Z\n"
+        "c\trefs/tags/v0.0.1+channel.20261116T092601Z.43839687721\n"
+        "d\trefs/tags/v2026.9.24^{}\n"
+        "e\trefs/tags/v2026.9.24\n"
+    )
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(
+            "git clone --depth 1 --branch v1.1.0 "
+            "https://github.com/NousResearch/hermes-agent.git d\n",
+            encoding="utf-8")
+        with mock.patch.object(mod, "_run_ls_remote", return_value=_Proc(listing)), \
+             mock.patch.object(mod, "WORKFLOWS_DIR", wf):
+            assert mod.latest_upstream_tag("semver") == "v1.1.0", mod.latest_upstream_tag("semver")
+            assert mod.latest_upstream_tag("calver") == "v2026.9.24", mod.latest_upstream_tag("calver")
+            mismatches, error = mod.verify_ci_pin()
+        assert mismatches == [] and error is None, (
+            f"a canary tag must not count as a release: {mismatches!r} {error!r}")
+    finally:
+        shutil.rmtree(td)
+    print("OK: canary tags never outrank releases")
+
+
+def case_calver_pin_reported_when_semver_published(mod):
+    """A legacy CalVer pin is reported once upstream publishes SemVer releases."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    listing = (
+        "a\trefs/tags/v0.23.4\n"
+        "b\trefs/tags/v1.1.0\n"
+        "c\trefs/tags/v2026.9.24\n"
+    )
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(
+            "git clone --depth 1 --branch v2026.9.24 "
+            "https://github.com/NousResearch/hermes-agent.git d\n",
+            encoding="utf-8")
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf), \
+             mock.patch.object(mod, "_run_ls_remote", return_value=_Proc(listing)):
+            mismatches, error = mod.verify_ci_pin()
+        assert error is None, error
+        assert len(mismatches) == 1, mismatches
+        assert "reusable-ci.yml" in mismatches[0] and "v2026.9.24" in mismatches[0] \
+            and "v1.1.0" in mismatches[0] and "CalVer" in mismatches[0], mismatches[0]
+        assert "drift-pin-hold" in mismatches[0], (
+            "the finding must name the explicit hold mechanism")
+    finally:
+        shutil.rmtree(td)
+    print("OK: legacy CalVer pin is reported once SemVer releases exist")
+
+
+def case_calver_pin_hold_marker_suppresses_finding(mod):
+    """An explicit `# drift-pin-hold: <reason>` comment is the only way to silence a pin."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    listing = (
+        "a\trefs/tags/v1.1.0\n"
+        "b\trefs/tags/v2026.9.24\n"
+    )
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(
+            "# drift-pin-hold: issue #204 (upstream #136259)\n"
+            "git clone --depth 1 --branch v2026.9.24 "
+            "https://github.com/NousResearch/hermes-agent.git d\n",
+            encoding="utf-8")
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf), \
+             mock.patch.object(mod, "_run_ls_remote", return_value=_Proc(listing)):
+            pins = mod.read_pinned_tags()
+            mismatches, error = mod.verify_ci_pin()
+        assert pins == [("reusable-ci.yml", "v2026.9.24",
+                          "issue #204 (upstream #136259)")], pins
+        assert mismatches == [] and error is None, (
+            f"the hold marker must silence the held pin: {mismatches!r} {error!r}")
+    finally:
+        shutil.rmtree(td)
+    print("OK: explicit drift-pin-hold marker silences a held pin")
+
+
+def case_empty_tag_listing_fails_closed(mod):
+    """A successful ls-remote with no stable release tags is an error, not 'current'."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(
+            "git clone --depth 1 --branch v1.1.0 "
+            "https://github.com/NousResearch/hermes-agent.git d\n",
+            encoding="utf-8")
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf), \
+             mock.patch.object(mod, "_run_ls_remote", return_value=_Proc("")):
+            mismatches, error = mod.verify_ci_pin()
+        assert mismatches == [], mismatches
+        assert error and "no stable release tags" in error, error
+    finally:
+        shutil.rmtree(td)
+    print("OK: empty stable-release tag listing fails closed")
+
+
+def case_missing_family_tag_fails_closed(mod):
+    """A pin whose family has no upstream release tag is an error, not a silent pass."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    listing = "a\trefs/tags/v2026.9.24\n"
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(
+            "git clone --depth 1 --branch v1.1.0 "
+            "https://github.com/NousResearch/hermes-agent.git d\n",
+            encoding="utf-8")
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf), \
+             mock.patch.object(mod, "_run_ls_remote", return_value=_Proc(listing)):
+            mismatches, error = mod.verify_ci_pin()
+        assert mismatches == [], mismatches
+        assert error and "no upstream semver release tag" in error \
+            and "reusable-ci.yml" in error, error
+    finally:
+        shutil.rmtree(td)
+    print("OK: a pin family with no upstream tag fails closed")
+
+
+def _holds_find_calver_pin(mod, text, listing=None):
+    """Shared helper for the hold-marker cases: returns read_pinned_tags(), verify_ci_pin()."""
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    if listing is None:
+        listing = (
+            "a\trefs/tags/v1.1.0\n"
+            "b\trefs/tags/v2026.9.24\n"
+        )
+    td = Path(tempfile.mkdtemp())
+    try:
+        wf = td / "workflows"
+        wf.mkdir()
+        (wf / "reusable-ci.yml").write_text(text, encoding="utf-8")
+        with mock.patch.object(mod, "WORKFLOWS_DIR", wf), \
+             mock.patch.object(mod, "_run_ls_remote", return_value=_Proc(listing)):
+            pins = mod.read_pinned_tags()
+            mismatches, error = mod.verify_ci_pin()
+        return pins, mismatches, error
+    finally:
+        shutil.rmtree(td)
+
+
+def case_pin_hold_marker_ignores_quoted_values(mod):
+    """A `#` inside a quoted YAML value is not a comment and must not hold the pin."""
+    text = (
+        'name: "# drift-pin-hold: parser example"\n'
+        "git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a quoted YAML value must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: hold markers inside quoted YAML values are ignored")
+
+
+def case_pin_hold_marker_requires_reason(mod):
+    """A bare `# drift-pin-hold:` with no reason must not silence the pin."""
+    text = (
+        "# drift-pin-hold:\n"
+        "git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a blank hold reason must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], (
+        f"a blank hold must not silence the pin: {mismatches!r}")
+    print("OK: drift-pin-hold requires a non-empty reason")
+
+
+def case_prerelease_pin_is_rejected(mod):
+    """A prerelease pin would sort above its stable release, so it is rejected."""
+    text = (
+        "git clone --depth 1 --branch v1.1.0-rc.1 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v1.1.0-rc.1", None)], pins
+    assert mismatches == [], mismatches
+    assert error and "unsupported install pin" in error and "v1.1.0-rc.1" in error \
+        and "reusable-ci.yml" in error, error
+    print("OK: a prerelease pin is rejected instead of outranking its stable release")
+
+
+def case_pin_hold_marker_in_heredoc_is_ignored(mod):
+    """Marker-shaped text inside a shell heredoc is not a hold comment."""
+    text = (
+        "      - name: Build summary\n"
+        "        run: |\n"
+        "          python - <<'PY'\n"
+        "          # drift-pin-hold: literal heredoc text, not a comment\n"
+        "          print('hello')\n"
+        "          PY\n"
+        "      - name: Install Hermes\n"
+        "        run: |\n"
+        "          git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"heredoc text must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: hold markers inside heredoc content are ignored")
+
+
+def case_pin_hold_marker_must_be_attached_to_clone(mod):
+    """A hold comment separated from the clone command does not hold it."""
+    text = (
+        "# drift-pin-hold: mentions an old pin in the docs above\n"
+        "\n"
+        "      - name: Install Hermes\n"
+        "        run: |\n"
+        "          git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a detached hold comment must not silence the pin: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: hold markers must be attached to the clone command")
+
+
+def case_held_prerelease_pin_is_rejected(mod):
+    """A hold must not exempt a pin from stable-tag validation."""
+    text = (
+        "# drift-pin-hold: issue #204\n"
+        "git clone --depth 1 --branch v1.1.0-rc.1 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v1.1.0-rc.1", "issue #204")], pins
+    assert mismatches == [], mismatches
+    assert error and "unsupported install pin" in error and "v1.1.0-rc.1" in error, error
+    print("OK: a held prerelease pin is still rejected")
+
+
+def case_pin_hold_in_quoted_argument_is_ignored(mod):
+    """A `#` inside a quoted clone argument is not a trailing comment."""
+    text = (
+        "git clone --depth 1 --branch v2026.9.24 "
+        'https://github.com/NousResearch/hermes-agent.git "$RUNNER_TEMP/x # drift-pin-hold: y"\n'
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"quoted argument text must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: a quoted argument containing # drift-pin-hold does not hold")
+
+
+def case_trailing_hold_comment_is_not_a_hold(mod):
+    """A hold must be its own comment line directly above the clone command."""
+    text = (
+        "git clone --depth 1 --branch v2026.9.24 "
+        "https://github.com/NousResearch/hermes-agent.git d # drift-pin-hold: inline\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v2026.9.24", None)], (
+        f"a trailing comment on the clone line must not activate a hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "CalVer" in mismatches[0], mismatches
+    print("OK: trailing hold comments on the clone line are ignored")
+
+
+def case_pin_hold_requires_every_duplicate_clone_held(mod):
+    """A shared tag is held only when every clone command of it has an attached hold."""
+    text = (
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git a\n"
+        "# drift-pin-hold: compatibility job\n"
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git b\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, text)
+    assert pins == [("reusable-ci.yml", "v0.23.4", None)], (
+        f"one unheld clone of the tag must clear the hold: {pins!r}")
+    assert error is None, error
+    assert len(mismatches) == 1 and "v0.23.4" in mismatches[0] \
+        and "v1.1.0" in mismatches[0], mismatches
+
+    both_held = (
+        "# drift-pin-hold: first\n"
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git a\n"
+        "# drift-pin-hold: second\n"
+        "git clone --depth 1 --branch v0.23.4 "
+        "https://github.com/NousResearch/hermes-agent.git b\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(mod, both_held)
+    assert pins == [("reusable-ci.yml", "v0.23.4", "first")], pins
+    assert mismatches == [] and error is None, (mismatches, error)
+    print("OK: a shared tag is held only when every clone command is held")
+
+
+def case_held_pin_still_requires_comparison_tag(mod):
+    """A hold suppresses the finding only after availability of a comparison tag is proven."""
+    text = (
+        "# drift-pin-hold: issue #204\n"
+        "git clone --depth 1 --branch v1.1.0 "
+        "https://github.com/NousResearch/hermes-agent.git d\n"
+    )
+    pins, mismatches, error = _holds_find_calver_pin(
+        mod, text, listing="a\trefs/tags/v2026.9.24\n")
+    assert pins == [("reusable-ci.yml", "v1.1.0", "issue #204")], pins
+    assert mismatches == [], mismatches
+    assert error and "no upstream semver release tag" in error \
+        and "reusable-ci.yml" in error, error
+    print("OK: a held pin still fails closed when no comparison tag exists")
 
 
 def case_subcategory_dirs_clean(mod):
@@ -846,6 +1288,23 @@ def main() -> int:
         case_pin_reads_fetch_sha,
         case_pin_mixed_forms_conflict,
         case_pin_sha_skips_tag_freshness,
+        case_pin_multiline_and_quoted_clone,
+        case_pin_multiple_files_checked_independently,
+        case_canary_tags_do_not_outrank_releases,
+        case_calver_pin_reported_when_semver_published,
+        case_calver_pin_hold_marker_suppresses_finding,
+        case_empty_tag_listing_fails_closed,
+        case_missing_family_tag_fails_closed,
+        case_pin_hold_marker_ignores_quoted_values,
+        case_pin_hold_marker_requires_reason,
+        case_prerelease_pin_is_rejected,
+        case_pin_hold_marker_in_heredoc_is_ignored,
+        case_pin_hold_marker_must_be_attached_to_clone,
+        case_held_prerelease_pin_is_rejected,
+        case_pin_hold_in_quoted_argument_is_ignored,
+        case_trailing_hold_comment_is_not_a_hold,
+        case_pin_hold_requires_every_duplicate_clone_held,
+        case_held_pin_still_requires_comparison_tag,
         case_subcategory_dirs_clean,
         case_subcategory_dirs_missing_is_finding,
         case_subcategory_dirs_lookup_error_is_not_drift,

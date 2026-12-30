@@ -8,7 +8,7 @@ Exposes:
   - `hermes guide <scope>`  CLI subcommand  (terminal; exit 1 on broken or unknown)
   - `hermes-guide:start`  router skill  (model sessions; registered while the plugin is enabled)
 
-Checks: config, mcp, skills, commands, hooks, plugins, memories, sessions, storage, update, gateway, dashboard — twelve
+Checks: config, context, mcp, skills, commands, hooks, plugins, memories, sessions, storage, update, gateway, dashboard, display — fourteen
 read-only checks implemented in `checks.py`.
 
 Opt-in `proactive: true` runs drift checks on session start/end and logs
@@ -16,7 +16,7 @@ findings (observer-only; nothing is injected or modified — hooks are inspected
 in-process at those boundaries, never executed).
 """
 
-__version__ = "0.10.3"
+__version__ = "0.10.5"
 
 import json
 import logging

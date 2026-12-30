@@ -58,6 +58,26 @@ Learn these from the guard, not from memory — each one names its own script.
   `--json --fast` keeps fast mode's no-subprocess contract.
 - `/hermes-doctor` stays text-only; the JSON contract is a terminal surface.
 
+### Changing a diagnostic scope
+
+1. Register the check in `checks.py` (`_CHECKS`). Keep the check read-only
+   and return an envelope. Add stable finding IDs where needed.
+2. Update `PLUGIN_COMMANDS["guide"]` in `tools/check_cli_surface.py`. Run
+   `python tools/check_cli_surface.py --check-mirror` to compare the mirror
+   with `_CHECKS` and `_setup_cli` offline. Run this separately from the
+   hermetic gates.
+3. Check the four hand-written references against the registry. Update the
+   `plugin.yaml` description, `__init__.py` module docstring, `README.md`
+   check count and `plugin-skills/start/SKILL.md` valid scopes. Apply the
+   [skill version check](../../CONTRIBUTING.md#checking-skill-versions) to
+   the router too. Update the tap playbook if users need a fix path.
+4. Run `python tools/render_docs.py --write` for the generated inventory,
+   scope lists and finding catalog. Run `python tools/check_scope_enumeration.py`
+   for the hand-written references.
+5. Test the new behavior in `tools/test_*.py`, including malformed input,
+   fast mode and JSON output where relevant. [Wire new tests into CI](#inventory)
+   and run the [full local checks](../../AGENTS.md#run-this-before-you-claim-done).
+
 ### Python style
 
 No separate formatter is configured. Match the neighbouring function in
@@ -171,7 +191,17 @@ Most `check_*.py` scripts are static linters that read files or parse AST — th
 
 ### Authority
 
-CI (`reusable-ci.yml`, ubuntu+windows × Python 3.11/3.12) is authoritative. The pre-commit hook (`.pre-commit-config.yaml`) and `check_gates.py` run the hermetic subset locally so mistakes fail at commit time rather than in CI. `validate-claim.yml` independently re-runs the hermetic tier against PR heads to verify self-reported pass claims. If a test needs network or a live Hermes install, it runs only in CI — declare it skipped in your PR validation table rather than leaving it blank. Degraded host (e.g. `hermes plugins doctor . --ci` times out): `check_gates.py` + `py_compile` suffice locally; record doctor as `not run` with the cause in Notes. The authoritative gate list is `python tools/check_gates.py --list` plus `reusable-ci.yml` — prose summaries elsewhere may lag it.
+[Reusable CI](../../.github/workflows/reusable-ci.yml) owns the test matrix,
+including platform-specific skips. Use `python tools/check_gates.py --list` for
+the local tier. The pre-commit hook runs that tier. During a skill edit,
+`python tools/check_gates.py --quick` checks counts, generated blocks and
+provenance. Run the [full local checks](../../AGENTS.md#run-this-before-you-claim-done)
+before reporting results.
+
+If the local CLI is unavailable or times out, run the gates and `py_compile`.
+Report doctor and any CI-only checks you could not run as `not run` with the
+cause in the [validation table](../../.github/PULL_REQUEST_TEMPLATE.md#validation-results).
+`validate-claim.yml` independently reruns the hermetic tier on PR heads.
 
 Repository Actions policies (Settings → Actions → Policies) can block a workflow before any job starts: a run with `startup_failure` and no jobs usually means the actor is not allowed or the event is restricted (`pull_request_target` is blocked by default on public repositories). `label-prs` and `label-pr-metadata` trigger on `pull_request_target` so the run gets a write token and reads the workflow and labeler config from the base branch; a fork PR therefore cannot change what labels it, and neither workflow checks out or executes PR code (the metadata parser runs from the base commit). The repository policy must allow that event for these two workflows.
 
@@ -193,10 +223,38 @@ Git history walks on the Hermes checkout (`~/.hermes/hermes-agent`, ~1 GB across
 
 - `python tools/check_gates.py --list` — the hermetic tier (no network/Hermes; count from `--list`)
 - `tools/check_tool_coverage.py` — enforces that every `tools/*.py` and `tests/*.py` is wired into a workflow `run:` block; fails if a test is dead
-- `tools/test_*.py` — behavioral regression suites, CI only except
-  `tools/test_skill_counts.py`, which is a hermetic gate (`--list` is the current tier)
+- `tools/test_*.py` — run applicable regression suites individually. Only
+  `tools/test_skill_counts.py` is also in the local hermetic tier. See
+  [running regression tests](#running-regression-tests) for the commands.
 
 If you add a test file, wire it into `reusable-ci.yml` or `check_tool_coverage.py` will fail.
+
+### Running regression tests
+
+A bare `python tools/test_*.py` can run only the first file and pass the
+remaining names as arguments. Run one interpreter per file. The full sweep
+requires a live Hermes CLI for `tools/test_readonly_runtime.py`. If a
+prerequisite is missing, record the affected suite as `not run` and run
+the others individually. These loops stop at the first failure.
+
+POSIX shell
+
+```sh
+(
+  for file in tools/test_*.py; do
+    python "$file" || exit 1
+  done
+)
+```
+
+PowerShell
+
+```powershell
+foreach ($file in Get-ChildItem tools/test_*.py) {
+    python $file.FullName
+    if ($LASTEXITCODE) { throw "Failed: $($file.Name)" }
+}
+```
 
 ## What belongs in git
 
@@ -239,29 +297,30 @@ dual checkouts for those Hermes-facing facts.
 
 ### OS labels: environment and assist axes
 
-Two label axes answer different questions, and neither replaces the other.
-The **environment axis** includes `macos`, `linux`,
-`windows`, `wsl`, `macos-legacy` (derived automatically from the PR
-`OS / shell:` line by `label-pr-metadata.yml`), plus manual
-`cross-platform`, `needs:os-verify`, `platform:windows-only`, and
-`platform:posix-only`. OS labels alone do not prove a check: a body line
-naming several platforms labels all of them, and the add-only workflow
-re-applies a manually removed label on removal (`unlabeled`) or any later
-edit. Record which checks
-ran, passed, failed, or were not run in the PR body. The **assist axis**
-names which device's agent should confirm next:
-`assist:windows-confirm`, `assist:linux-confirm`, `assist:macos-confirm`,
-`assist:wsl-confirm` (palette owned by `labels-bootstrap.yml`). Use the
-assist axis when handing work across devices: add `needs:os-verify` plus
-the `assist:*` label for the target OS and document the exact commands to
-run. The receiving agent runs those commands and records failures or
-`not run` checks in the PR. If all requested checks pass, the agent adds
-its own OS label and removes its own `assist:*` label. Otherwise, leave
-the `assist:*` label in place. Remove `needs:os-verify` only after a
-passing confirmation removes the last `assist:*` label: one OS confirming
-does not clear another OS's outstanding request, and a failed run clears
-neither label. Do not add an `os:*` routing axis
-here: this repo's maintainers work from whichever device is available.
+The [label table](cross-platform.md#os-labels) separates the environment
+that ran a check from the devices still needed. Every PR needs an OS label.
+Name the actual OS in `OS / shell:` (for example, `Linux + bash`).
+`label-pr-metadata.yml` adds a label for each recognized OS on the
+`OS / shell:` line, even in “Windows not run”. It can reapply labels on
+edits or removal. Put pending targets and outcomes in Notes, for example
+`Verified: Linux. macOS: not run`.
+
+1. **Sender.** Use the [claim tiers](#three-claim-tiers) to identify missing
+   verification. List the changed files, target OS, exact commands and
+   assumptions. Mark unrun checks `not run`. Add `needs:os-verify` and the
+   corresponding `assist:*` label for each outstanding OS.
+2. **Receiver.** Run the requested commands on that host, record each result
+   and comment with the evidence. On failure or `not run`, keep both labels.
+   Only after every requested check for that host passes, add its OS label
+   and remove its own `assist:*` request.
+3. **Last receiver.** Remove `needs:os-verify` only when the last outstanding
+   request passes. For example, if Windows passes while WSL remains untested,
+   keep `assist:wsl-confirm` and `needs:os-verify`.
+
+`labels-bootstrap.yml` owns the label names. Apply `cross-platform`,
+`platform:windows-only`, `platform:posix-only` and verification requests
+manually as appropriate. Use `assist:*` for routing across devices. Do not
+add an `os:*` axis.
 
 ### Host limitation register
 
@@ -304,26 +363,19 @@ agent what it must not assume.
 
 ### Handoff and coordination
 
-- In the PR **Environment** block and Notes, use an honest handoff line when
-  only one host ran, naming the OS: `Verified: Linux. macOS: not run` (or
-  `Verified: macOS.`, `Verified: Windows.`, `Verified: WSL.` with the rest
-  marked not run — never the bare word "POSIX", which names no machine).
-  Same honesty rule as the validation table.
-- Before overlapping work: `gh pr list`, read Environment / OS labels
-  (`macos` / `linux` / `windows` / `wsl` from `label-pr-metadata.yml`), rebase.
+- Check `gh pr list` and the PR Environment blocks before overlapping work.
   Duplicate fixes have collided before (#54/#55).
-- Short-lived branches to `master` only — no long-lived `windows/` or `posix/`
-  branches.
-- Fill the PR template **Environment** block. Platform-specific claims name the
-  host that checked them.
-- One session owns each PR branch: others review but do not push to it
-  without asking. Announce branch claims before starting review fixes
-  elsewhere.
-- Never force-push a branch another session has checked out. Rebase private
-  work freely; integrate shared branches by agreement, and say so first — a
-  stale-head review round costs more than the rebase saves.
-- Bot reviews: batch fix commits, then trigger one review round per settled
-  head — never trigger-per-push. Quota and reviewer attention are shared.
+- Use short-lived branches targeting `master` or the parent of a
+  [stacked PR](../../CONTRIBUTING.md#stacked-prs). One session owns each
+  branch. Announce ownership before starting review fixes. Ask before pushing
+  to another session's branch and never force-push a branch another session
+  has checked out.
+- Agree on shared branch updates first. Follow the
+  [settle rule](review-ops.md#settle-rule-a-head-is-final-enough-when).
+  Merge the base before review. Never rebase while `required_signatures` is
+  enforced. A new head needs fresh review evidence.
+- Batch fixes, then use the [review procedure](review-ops.md#review-sequence)
+  on the settled head. Review quota is shared across PRs.
 
 ## Explaining
 

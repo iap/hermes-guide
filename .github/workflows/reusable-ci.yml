@@ -154,6 +154,7 @@ jobs:
           # host-pressure probe's gated /proc reads, failing the tap step
           # with no content-side fix available. Re-land the SHA pin together
           # with upstream #136259 (proc exemption) — see issue #204.
+          # drift-pin-hold: issue #204 / upstream #136259 (v2026.9.24 is the last CalVer tag; re-land together with the SHA pin)
           git clone --depth 1 --branch v2026.9.24 https://github.com/NousResearch/hermes-agent.git "$RUNNER_TEMP/hermes-agent"
           pip install -e "$RUNNER_TEMP/hermes-agent"
 
@@ -330,9 +331,22 @@ jobs:
         if: inputs.run-full-gate
         run: python tools/test_mcp_shape.py
 
+      - name: Display skin regression test
+        # Copies the plugin into a temp dir and imports it (needs PyYAML from
+        # the install above). Fixture skins and a patched home: no Hermes, no
+        # network, no writes outside the temp dir.
+        if: inputs.run-full-gate
+        run: python tools/test_display_check.py
+
       - name: Memory hygiene regression test
         if: inputs.run-full-gate
         run: python tools/test_memory_hygiene.py
+
+      - name: Context budget regression test
+        # Shim-loads checks.py with temp homes and config fixtures — no Hermes,
+        # no network.
+        if: inputs.run-full-gate
+        run: python tools/test_context_budget.py
 
       - name: Session health regression test
         # Shim-loads checks.py with fixture logs — no Hermes, no network.

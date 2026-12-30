@@ -70,9 +70,11 @@ INSTALL_SCAN_PIN = REPO / ".github" / "install-scan.pin"
 
 # Upstream modules to load, in dependency order. All stdlib-only.
 SCANNER_SOURCES = (
+    "tools/skills_guard_credentials.py",
+    "tools/threat_patterns.py",
     "tools/skills_guard.py",
-    "tools/plugin_guard_context.py",
-    "tools/plugin_guard.py",
+    "hermes_cli/plugins_install_scan_context.py",
+    "hermes_cli/plugins_install_scan.py",
 )
 
 # The trust level a skills-tap install actually resolves to.
@@ -94,32 +96,43 @@ def read_install_scan_pin() -> str:
 def load_modules(sources: dict[str, list[str]]) -> dict[str, object]:
     """Compile the pinned sources into modules, in memory.
 
-    `sources` maps an upstream path to its lines. Paths under `tools/` are
-    registered under a synthetic `tools` package so `from tools.x import y`
-    resolves the way it does upstream.
+    `sources` maps an upstream path to its lines. Every parent package
+    (`tools`, `hermes_cli`, ...) is registered as a synthetic package so
+    `from tools.x import y` and `from hermes_cli.x import y` resolve the way
+    they do upstream.
 
     Registered in `sys.modules` for the duration because `@dataclass` and
     postponed annotations resolve a class's module through it - then removed,
     so importing this checker never leaves upstream modules behind.
     """
-    package = types.ModuleType("tools")
-    package.__path__ = []  # type: ignore[attr-defined]
-    names = ["tools"] + [path[:-3].replace("/", ".") for path in sources]
-    modules = {name: types.ModuleType(name) for name in names}
-    modules["tools"] = package
+    names = [path[:-3].replace("/", ".") for path in sources]
+    packages = sorted(
+        {
+            ".".join(parts[:depth])
+            for name in names
+            for parts in [name.split(".")]
+            for depth in range(1, len(parts))
+        },
+        key=lambda package: package.count("."),
+    )
+    modules: dict[str, types.ModuleType] = {}
+    for package_name in packages:
+        package = types.ModuleType(package_name)
+        package.__path__ = []  # type: ignore[attr-defined]
+        modules[package_name] = package
+    for name in names:
+        modules[name] = types.ModuleType(name)
     # Capture every name BEFORE injecting any of them: a pre-existing
     # `tools` or `tools.skills_guard` belongs to whoever imported us, and the
     # restore below has to put it back rather than drop it.
-    saved = {name: sys.modules.get(name) for name in names}
+    saved = {name: sys.modules.get(name) for name in modules}
     try:
         sys.modules.update(modules)
         for name in names:
-            if name == "tools":
-                continue
             path = _path_for(name)
             compiled = compile("\n".join(sources[path]), f"<pinned {path}>", "exec")
             exec(compiled, modules[name].__dict__)  # noqa: S102 - pinned upstream code
-        return {n: m for n, m in modules.items() if n != "tools"}
+        return {n: m for n, m in modules.items() if n not in packages}
     finally:
         for name, previous in saved.items():
             if previous is None:
@@ -246,14 +259,14 @@ def assess_skills(skills_dir: Path, scanner) -> tuple[int, list[str]]:
     ]
 
 
-def assess_plugin(repo_root: Path, guard) -> tuple[int, list[str]]:
+def assess_plugin(repo_root: Path, guard, source: str = PLUGIN_SOURCE) -> tuple[int, list[str]]:
     """Return ``(exit_code, messages)`` for the plugin surface."""
     gaps = _interface_gaps(guard, "scan_plugin", "should_allow_plugin_install",
                            "PLUGIN_SCANNER_VERSION")
     if gaps:
         return _unusable("upstream plugin_guard does not provide "
                          + ", ".join(gaps) + "; cannot judge the plugin install")
-    scan, problem = _call(guard.scan_plugin, repo_root, source=PLUGIN_SOURCE)
+    scan, problem = _call(guard.scan_plugin, repo_root, source=source)
     if problem:
         return _unusable(problem)
     if not hasattr(scan, "findings") or not hasattr(scan, "verdict"):
@@ -293,6 +306,16 @@ def valid_pin(rev: str) -> bool:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="check_install_scan.py")
     parser.add_argument("--src", help="hermes-agent checkout (or HERMES_AGENT_SRC)")
+    parser.add_argument(
+        "--target",
+        default=str(REPO),
+        help="plugin repository root to scan (default: this repo)",
+    )
+    parser.add_argument(
+        "--source",
+        default=PLUGIN_SOURCE,
+        help=f"install source for trust decisions (default: {PLUGIN_SOURCE})",
+    )
     args = parser.parse_args(argv[1:])
 
     src = args.src or os.environ.get("HERMES_AGENT_SRC")
@@ -303,6 +326,10 @@ def main(argv: list[str]) -> int:
     source_dir = Path(src)
     if not (source_dir / ".git").exists():
         print(f"error: {source_dir} is not a git checkout", file=sys.stderr)
+        return 2
+    target = Path(args.target).resolve()
+    if not target.is_dir():
+        print(f"error: {target} is not a directory", file=sys.stderr)
         return 2
 
     # Imported here so the module docstring stays first and the import cost is
@@ -335,9 +362,18 @@ def main(argv: list[str]) -> int:
     # because for an unforeseen failure it is the only thing that says which
     # scanner call broke and where.
     try:
+        skills = (
+            [assess_skills(target / "skills", modules["tools.skills_guard"])]
+            if (target / "skills").is_dir() or target == REPO
+            else []
+        )
         results = [
-            assess_skills(SKILLS_DIR, modules["tools.skills_guard"]),
-            assess_plugin(REPO, modules["tools.plugin_guard"]),
+            *skills,
+            assess_plugin(
+                target,
+                modules["hermes_cli.plugins_install_scan"],
+                source=args.source,
+            ),
         ]
     except Exception as exc:  # noqa: BLE001 - any unexpected upstream shape
         print(f"error: unexpected failure while scanning: {exc!r}", file=sys.stderr)
