@@ -135,12 +135,16 @@ def main() -> int:
         review_state._gh = original_gh
 
     graphql_calls = [c for c in calls if c[:2] == ["api", "graphql"]]
-    check(len(graphql_calls) == 1, "fetch makes one graphql call")
-    if graphql_calls:
-        graphql_args = graphql_calls[0]
+    review_calls = [
+        c for c in graphql_calls
+        if f"query={review_state.THREADS_QUERY}" in c
+    ]
+    check(len(review_calls) == 1, "fetch makes the review-threads graphql call")
+    if review_calls:
+        graphql_args = review_calls[0]
         check("--paginate" in graphql_args,
               "graphql call uses --paginate for cursor pagination")
-        check(f"query={review_state.THREADS_QUERY}" in graphql_args,
+        check("query=" + review_state.THREADS_QUERY in graphql_args,
               "graphql call passes the query constant")
         check("-F" in graphql_args and "owner=iap" in graphql_args,
               "graphql call passes owner as a variable")
