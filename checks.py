@@ -1182,9 +1182,9 @@ def check_providers():
                     flood_notes.append(
                         f"`custom_providers[{idx}]` carries a persisted discovered catalog "
                         f"({persisted} model(s), models_discovered) — metadata, not a pin; "
-                        f"removing it only reduces config bloat — set discover_models: false "
-                        f"to stop the picker flood, or migrate to `providers:` as a list "
-                        f"allowlist pin"
+                        f"removing it only reduces config bloat — to stop the picker flood, "
+                        f"pin a list allowlist AND set discover_models: false together "
+                        f"(either alone still discovers the full catalog)"
                     )
 
     providers = data.get("providers")
@@ -1246,8 +1246,9 @@ def check_providers():
                     flood_notes.append(
                         f"{label} carries a persisted discovered catalog "
                         f"({persisted} model(s), models_discovered) — metadata, not a pin; "
-                        f"removing it only reduces config bloat — set discover_models: false "
-                        f"to stop the picker flood, or convert to a list allowlist pin"
+                        f"removing it only reduces config bloat — to stop the picker flood, "
+                        f"pin a list allowlist AND set discover_models: false together "
+                        f"(either alone still discovers the full catalog)"
                     )
                 else:
                     notes.append(f"{label}.models is a dict (per-model metadata, not an allowlist)")
