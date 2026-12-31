@@ -43,6 +43,7 @@ _GATES: dict[str, str] = {
     "check_scanner_hygiene.py": "regex over skills text; mirrors upstream guard patterns",
     "check_eol_contract.py": "reads .gitattributes plus `git ls-files --eol`; no network",
     "verify_plugin.py": "validates plugin manifest, registration, and read-only contract against official schema",
+    "check_types.py": "mypy over a valid-named copy of the core modules; explicit SKIP (exit 0) when mypy is absent locally — CI installs the pin first, so CI never skips",
 }
 
 # Flags a gate needs to stay read-only. Bare `gen_changelog.py` REWRITES
