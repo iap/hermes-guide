@@ -57,6 +57,38 @@ def main() -> int:
         if (Path(td) / ".mypy_cache").exists():
             failures.append("foreign-cwd path: mypy cache leaked into the caller's directory")
 
+    # Type-error path: a broken copy must return nonzero. Runs the module
+    # in-process against a temp repo tree so the real sources stay clean.
+    # Skipped (not failed) when the pinned toolchain is absent locally.
+    import importlib.util
+
+    toolchain_present = (
+        importlib.util.find_spec("mypy") is not None
+        and importlib.util.find_spec("yaml-stubs") is not None
+    )
+    if toolchain_present:
+        import contextlib
+        import io
+
+        spec = importlib.util.spec_from_file_location("check_types_under_test", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            troot = Path(td)
+            for name in ("__init__.py", "constants.py", "pyproject.toml"):
+                (troot / name).write_bytes((REPO / name).read_bytes())
+            broken = (REPO / "checks.py").read_text() + '\n_bad_type: int = "not an int"\n'
+            (troot / "checks.py").write_text(broken)
+            mod.REPO = troot
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = mod.main()
+            if rc != 1 or "error:" not in buf.getvalue():
+                failures.append(
+                    f"type-error path: rc={rc} out={buf.getvalue()[:200]!r}"
+                )
+
     if failures:
         for f in failures:
             print(f"FAIL: {f}")

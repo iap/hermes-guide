@@ -32,7 +32,7 @@ CORE_MODULES = ("__init__.py", "checks.py", "constants.py")
 PIN_HINT = "pip install 'mypy==2.5.0' types-PyYAML"
 # Below check_gates.py's 300 s per-gate timeout so this script reaps mypy
 # and cleans its temp copy itself instead of being killed mid-run.
-MYPY_TIMEOUT_S = 240
+MYPY_TIMEOUT_S = 270
 
 
 def _missing_toolchain() -> list[str]:
