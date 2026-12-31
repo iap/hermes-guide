@@ -190,7 +190,7 @@ def test_sessions_label_registered():
     assert "dashboard" in checks.labels()
     assert "context" in checks.labels()
     assert "display" in checks.labels()
-    assert len(checks.labels()) == 14
+    assert len(checks.labels()) >= 14 and "providers" in checks.labels()
 
 
 def test_repair_signature_without_free_model():
