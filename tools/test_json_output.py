@@ -26,8 +26,8 @@ def _load_plugin():
     td = Path(tempfile.mkdtemp())
     pkg = td / "hermes_guide"
     pkg.mkdir()
-    for name in ("__init__.py", "checks.py", "constants.py"):
-        shutil.copy(REPO / name, pkg / name)
+    for src in sorted(REPO.glob("*.py")):
+        shutil.copy(src, pkg / src.name)
     sys.path.insert(0, str(td))
     import hermes_guide  # noqa: E402
     import hermes_guide.checks as checks_mod  # noqa: E402

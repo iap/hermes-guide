@@ -51,8 +51,8 @@ def _load_checks(td: str):
     """Import checks.py as a package member (it uses ``from . import constants``)."""
     pkg = Path(td) / "hermes_guide"
     pkg.mkdir(exist_ok=True)
-    for name in ("__init__.py", "checks.py", "constants.py"):
-        shutil.copy(REPO / name, pkg / name)
+    for src in sorted(REPO.glob("*.py")):
+        shutil.copy(src, pkg / src.name)
     sys.path.insert(0, td)
     import hermes_guide.checks as checks  # noqa: E402
 

@@ -93,8 +93,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         pkg = Path(td) / "hermes_guide"
         pkg.mkdir()
-        for name in ("__init__.py", "checks.py", "constants.py"):
-            shutil.copy(REPO / name, pkg / name)
+        for src in sorted(REPO.glob("*.py")):
+            shutil.copy(src, pkg / src.name)
         shutil.copytree(REPO / "plugin-skills", pkg / "plugin-skills")
         sys.path.insert(0, td)
 
