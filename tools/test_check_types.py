@@ -64,6 +64,7 @@ def main() -> int:
 
     toolchain_present = (
         importlib.util.find_spec("mypy") is not None
+        and importlib.util.find_spec("yaml") is not None
         and importlib.util.find_spec("yaml-stubs") is not None
     )
     if toolchain_present:
@@ -78,8 +79,11 @@ def main() -> int:
             troot = Path(td)
             for name in ("__init__.py", "constants.py", "pyproject.toml"):
                 (troot / name).write_bytes((REPO / name).read_bytes())
-            broken = (REPO / "checks.py").read_text() + '\n_bad_type: int = "not an int"\n'
-            (troot / "checks.py").write_text(broken)
+            broken = (
+                (REPO / "checks.py").read_text(encoding="utf-8")
+                + '\n_bad_type: int = "not an int"\n'
+            )
+            (troot / "checks.py").write_text(broken, encoding="utf-8")
             mod.REPO = troot
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
