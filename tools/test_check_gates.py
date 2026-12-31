@@ -33,22 +33,22 @@ def run(args: list[str]) -> subprocess.CompletedProcess:
 def main() -> int:
     failures: list[str] = []
 
-    # --list should exit 0 and list all 13 gates
+    # --list should exit 0 and list all 14 gates
     r = run(["--list"])
     if r.returncode != 0:
         failures.append(f"--list exited {r.returncode}: {r.stderr[:200]}")
     if "Hermetic tier" not in r.stdout:
         failures.append("--list missing 'Hermetic tier' header")
     gate_lines = [l for l in r.stdout.splitlines() if l.strip().startswith("tools/")]
-    if len(gate_lines) < 13:
-        failures.append(f"--list shows only {len(gate_lines)} gates, expected 13")
-    # verify all 13 expected gates are present
+    if len(gate_lines) < 14:
+        failures.append(f"--list shows only {len(gate_lines)} gates, expected 14")
+    # verify all 14 expected gates are present
     expected_gates = [
         "test_skill_counts.py", "render_docs.py", "check_skill_provenance.py",
         "check_self_claim.py", "check_doc_style.py", "check_version_consistency.py",
         "gen_changelog.py", "check_issue_templates.py", "check_scope_enumeration.py",
         "check_no_mutation.py", "check_scanner_hygiene.py", "check_eol_contract.py",
-        "verify_plugin.py",
+        "verify_plugin.py", "check_types.py",
     ]
     for g in expected_gates:
         if g not in r.stdout:
