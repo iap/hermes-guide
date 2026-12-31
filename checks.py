@@ -1182,8 +1182,9 @@ def check_providers():
                     flood_notes.append(
                         f"`custom_providers[{idx}]` carries a persisted discovered catalog "
                         f"({persisted} model(s), models_discovered) — metadata, not a pin; "
-                        f"remove it, migrate to `providers:` as a list allowlist, or set "
-                        f"discover_models: false"
+                        f"removing it only reduces config bloat — set discover_models: false "
+                        f"to stop the picker flood, or migrate to `providers:` as a list "
+                        f"allowlist pin"
                     )
 
     providers = data.get("providers")
@@ -1244,8 +1245,9 @@ def check_providers():
                 if persisted is not None:
                     flood_notes.append(
                         f"{label} carries a persisted discovered catalog "
-                        f"({persisted} model(s), models_discovered) — metadata, not a "
-                        f"pin; remove it or convert to a list with discover_models: false"
+                        f"({persisted} model(s), models_discovered) — metadata, not a pin; "
+                        f"removing it only reduces config bloat — set discover_models: false "
+                        f"to stop the picker flood, or convert to a list allowlist pin"
                     )
                 else:
                     notes.append(f"{label}.models is a dict (per-model metadata, not an allowlist)")
@@ -1283,7 +1285,8 @@ def check_providers():
             auth_issues.append(
                 f"{label} has no credential declared in config.yaml "
                 f"(key_cmd/key_env/api_key/api_key_env) and is not a loopback endpoint; "
-                f"credentials pooled via `hermes auth` in auth.json are not read by this check"
+                f"credentials from `hermes auth` pooling (auth.json) or the derived "
+                f"`HERMES_CUSTOM_<SLUG>_API_KEY` env var are not read by this check"
             )
 
     all_notes = notes + auth_issues + legacy_issues + flood_notes
@@ -4002,13 +4005,16 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
     ),
     "PROVIDER_CONFIG_INVALID": (
         "provider config invalid",
-        ("The `providers:` section has a structurally invalid entry (wrong "
-        "shape, missing required key, or bad base_url), so that provider "
-        "will not load and models are unavailable."),
-        ("Fix the listed provider entries in `config.yaml` — `providers` must "
-        "be a mapping, each entry needs an `api` URL (or legacy `base_url`), "
-        "and `discover_models` must be a boolean or coercible string. Then "
-        "re-run `hermes guide providers`."),
+        ("A provider entry is structurally invalid (wrong shape or no usable "
+        "address), so that provider will not load; an invalid optional value "
+        "(such as a non-boolean/non-string `discover_models`) is dropped by "
+        "Hermes' normalizer and that setting silently does not take effect."),
+        ("Fix the listed entries in `config.yaml` — `providers` must be a "
+        "mapping whose entries each carry a usable `base_url`, `url`, or "
+        "`api` address (tried in that order); `custom_providers` must be a "
+        "list of mappings with an address; `model_catalog` must be a mapping; "
+        "and `discover_models` must be a boolean or string. Then re-run "
+        "`hermes guide providers`."),
     ),
     # Catalog-flood findings are informational and carry no id (the house
     # pattern for informational envelopes); their actionable detail is in
