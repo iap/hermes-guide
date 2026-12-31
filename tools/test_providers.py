@@ -227,6 +227,13 @@ def main():
     api: https://127.example.test/v1
 """, "informational", must_contain=("no credential declared",))
 
+    run_case("26 oauth builtin settings-only blocks", """providers:
+  nous:
+    request_timeout_seconds: 30
+  xai-oauth:
+    stale_timeout_seconds: 60
+""", "healthy", must_not_contain=("no usable", "no credential declared"))
+
     print("\nALL TESTS PASSED")
 
 
