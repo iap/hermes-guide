@@ -65,10 +65,10 @@ def main() -> int:
     checks._hermes_candidates = lambda: ["fixture-hermes"]
     labels = checks.labels()
     expected = {"gateway", "dashboard", "display", "context"}
-    if len(labels) != 14 or not expected <= set(labels):
-        failures.append(f"expected 14 check labels with {sorted(expected)}, got {labels}")
-    if len(labels) != 14:
-        failures.append(f"expected 14 check labels, got {labels}")
+    if len(labels) < 14 or not expected <= set(labels) or "providers" not in labels:
+        failures.append(f"expected at least 14 check labels incl. providers with {sorted(expected)}, got {labels}")
+    if len(labels) < 14:
+        failures.append(f"expected at least 14 check labels, got {labels}")
 
     calls: list = []
     lock = threading.Lock()

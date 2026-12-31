@@ -201,6 +201,7 @@ CONFIG_PLUGINS_DISABLED = "disabled"
 SKILL_FOR_SCOPE = {
     "config": "hermes-configuration-guide",
     "context": "diagnosing-sessions",
+    "providers": "diagnosing-providers",
     "mcp": "diagnosing-mcp",
     "skills": "diagnosing-skills",
     "commands": "diagnosing-commands",
@@ -214,6 +215,65 @@ SKILL_FOR_SCOPE = {
     "gateway": "diagnosing-gateway",
     "display": "diagnosing-tui",
 }
+
+# providers.<name> entry keys (hermes_cli/config_providers.py
+# _KNOWN_PROVIDER_KEYS + _CAMEL_ALIASES, verified against installed Hermes
+# v0.23.2). `enabled` is honored by is_provider_enabled() even though
+# upstream's warning set omits it, so it is known here. Address fields are
+# tried in upstream _pick_provider_base_url order: base_url, url, api.
+PROVIDER_ENTRY_KEYS = frozenset({
+    "provider", "name", "api", "url", "base_url", "baseUrl", "api_key", "apiKey",
+    "key_env", "keyEnv", "api_key_env", "apiKeyEnv", "key_cmd",
+    "api_mode", "apiMode", "transport", "model", "default_model",
+    "defaultModel", "models", "models_discovered", "context_length",
+    "contextLength", "rate_limit_delay", "rateLimitDelay",
+    "request_timeout_seconds", "stale_timeout_seconds", "discover_models",
+    "extra_body", "extra_headers", "capabilities", "ssl_ca_cert",
+    "ssl_verify", "catalog_provider", "session_affinity_header",
+    "sessionAffinityHeader", "gemini_api", "enabled",
+})
+PROVIDER_ADDRESS_FIELDS = ("base_url", "url", "api")
+# Builtin provider IDs (hermes_cli/auth.py PROVIDER_REGISTRY keys, verified
+# v0.23.2): a providers.<builtin> block with no address is a legitimate
+# settings-only block (timeouts/models metadata read by provider ID), not a
+# broken custom endpoint.
+BUILTIN_PROVIDER_IDS = frozenset({
+    "actual",
+    "ai-gateway",
+    "alibaba",
+    "alibaba-coding-plan",
+    "anthropic",
+    "arcee",
+    "azure-foundry",
+    "bedrock",
+    "deepseek",
+    "gemini",
+    "gmi",
+    "huggingface",
+    "kilocode",
+    "kimi-coding",
+    "kimi-coding-cn",
+    "lmstudio",
+    "minimax",
+    "minimax-cn",
+    "minimax-oauth",
+    "nous",
+    "nvidia",
+    "ollama-cloud",
+    "openai-api",
+    "openai-codex",
+    "opencode-go",
+    "opencode-zen",
+    "qwen-oauth",
+    "stepfun",
+    "tencent-tokenhub",
+    "tencent-tokenplan",
+    "vertex",
+    "xai",
+    "xai-oauth",
+    "xiaomi",
+    "zai",
+})
 
 # Near-duplicate detection budget: entries beyond this count skip the pairwise
 # pass (reported as truncated) so an over-limit store cannot stall a session

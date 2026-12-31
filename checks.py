@@ -1054,6 +1054,331 @@ def check_context_budget():
     return {"status": "healthy", "reason": "no context window or compression override to audit; Hermes defaults apply"}
 
 
+# --- Providers ---------------------------------------------------------------
+
+_PLACEHOLDER_RE = re.compile(r"\{[^}]+\}")
+
+
+def _provider_enabled(entry):
+    """Mirror upstream is_provider_enabled (config_providers.py).
+
+    Absent defaults enabled; booleans pass through; strings are disabled
+    only for false/0/no/off; every other value (including an explicit
+    null) is bool(flag).
+    """
+    if "enabled" not in entry:
+        return True
+    flag = entry.get("enabled")
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(flag, str):
+        return flag.strip().lower() not in {"false", "0", "no", "off"}
+    return bool(flag)
+
+
+def _provider_address(entry):
+    """First usable address, mirroring upstream _pick_provider_base_url.
+
+    Upstream first copies the camelCase alias `baseUrl` into `base_url`
+    only when `base_url` is absent, then tries base_url, url, api. Blank
+    or non-string values are skipped, unresolved {placeholder} values are
+    accepted unvalidated, and anything else must parse with a scheme and
+    host. The value itself is never echoed into a finding (it may carry
+    embedded credentials or query tokens).
+    """
+    from urllib.parse import urlparse
+
+    effective = entry
+    if "base_url" not in entry and "baseUrl" in entry:
+        effective = dict(entry)
+        effective["base_url"] = entry["baseUrl"]
+    for field in constants.PROVIDER_ADDRESS_FIELDS:
+        raw = effective.get(field)
+        if not (isinstance(raw, str) and raw.strip()):
+            continue
+        candidate = raw.strip()
+        if _PLACEHOLDER_RE.search(candidate):
+            return candidate
+        try:
+            parsed = urlparse(candidate)
+        except ValueError:
+            continue
+        if parsed.scheme and parsed.netloc:
+            return candidate
+    return None
+
+
+def _provider_is_loopback(url):
+    """True only for localhost or an IP-literal loopback address.
+
+    A DNS name that merely starts with ``127.`` (e.g. 127.example.test)
+    is not loopback, so literal parsing decides.
+    """
+    import ipaddress
+    from urllib.parse import urlparse
+
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _model_catalog_explicitly_enabled(value):
+    """True only for an explicit opt-in. Upstream defaults the remote
+    catalog to enabled, so flagging the implicit default would noise every
+    stock config; an explicit true/1/yes/on (or any truthy non-bool) counts.
+    """
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "on"}
+    if isinstance(value, bool):
+        return False
+    return bool(value) if isinstance(value, (int, float)) else False
+
+
+def _persisted_catalog_count(entry):
+    """Count of a Hermes-persisted discovered catalog, or None.
+
+    Entry-level ``models_discovered: true`` (current shape) or the legacy
+    in-mapping ``__discovered_model_catalog__`` sentinel (older shape),
+    mirroring model_switch.py::_entry_models_discovered. Applies to both
+    `providers:` entries and legacy `custom_providers:` entries, which
+    upstream normalizes through the same path.
+    """
+    models = entry.get("models")
+    if not isinstance(models, dict):
+        return None
+    if entry.get("models_discovered") is not True and (
+        models.get("__discovered_model_catalog__") is not True
+    ):
+        return None
+    return sum(
+        1 for k in models
+        if k not in ("__discovered_model_catalog__", "__explicit_model_allowlist__")
+    )
+
+
+def check_providers():
+    """Audit `providers:` / legacy `custom_providers:` for structural
+    validity and persisted-catalog flood risk. Read-only.
+
+    Shapes mirror installed Hermes (v0.23.2): entry-level
+    ``models_discovered: true`` (or the older in-mapping
+    ``__discovered_model_catalog__`` sentinel) marks a Hermes-persisted
+    catalog, never a pin (model_switch.py::_entry_models_discovered);
+    ``enabled: false`` entries are hidden upstream and skipped here.
+    """
+    path, data = _read_config()
+    if not path or data is None:
+        return {
+            "id": "CONFIG_UNREADABLE",
+            "status": "unknown",
+            "reason": "cannot read config",
+            "detail": path,
+        }
+
+    broken = []
+    notes = []
+    auth_issues = []
+    legacy_issues = []
+    flood_notes = []
+    enabled_names = []
+
+    # Legacy format: top-level custom_providers: list (still read at
+    # runtime, deduplicated against providers:; migrated on update).
+    if "custom_providers" in data:
+        legacy = data["custom_providers"]
+        if legacy is None:
+            pass  # explicit null: upstream treats it as an absent section
+        elif not isinstance(legacy, list):
+            broken.append("`custom_providers` must be a list")
+        elif legacy:
+            legacy_issues.append(
+                "top-level `custom_providers:` list is the deprecated pre-v12 format; "
+                "it is still read at runtime but `hermes update` migrates it to `providers:`"
+            )
+            for idx, entry in enumerate(legacy):
+                if not isinstance(entry, dict):
+                    broken.append(f"`custom_providers[{idx}]` is not a mapping")
+                    continue
+                legacy_name = entry.get("name")
+                if legacy_name is None or not str(legacy_name).strip():
+                    broken.append(
+                        f"`custom_providers[{idx}]` has no provider `name` — "
+                        f"Hermes drops nameless legacy entries"
+                    )
+                if _provider_address(entry) is None:
+                    broken.append(
+                        f"`custom_providers[{idx}]` has no usable base_url/url/api address"
+                    )
+                persisted = _persisted_catalog_count(entry)
+                if persisted is not None:
+                    flood_notes.append(
+                        f"`custom_providers[{idx}]` carries a persisted discovered catalog "
+                        f"({persisted} model(s), models_discovered) — metadata, not a pin; "
+                        f"the picker still lists these persisted IDs — replace the mapping "
+                        f"with a list allowlist AND set discover_models: false to stop "
+                        f"the flood (discover_models: false alone stops probing but "
+                        f"the persisted IDs remain listed) "
+                        
+                    )
+
+    providers = data.get("providers")
+    if providers is not None and not isinstance(providers, dict):
+        broken.append("`providers` must be a mapping (dict), got " + type(providers).__name__)
+        providers = {}
+
+    # Remote curated catalog: only an explicit enable is a flood note.
+    model_catalog = data.get("model_catalog")
+    if model_catalog is not None and not isinstance(model_catalog, dict):
+        broken.append("`model_catalog` must be a mapping")
+    elif isinstance(model_catalog, dict):
+        if _model_catalog_explicitly_enabled(model_catalog.get("enabled")):
+            flood_notes.append(
+                "`model_catalog.enabled: true` — remote curated catalog refreshes in "
+                "background and may flood the picker with hundreds of models"
+            )
+        excluded = model_catalog.get("excluded_providers")
+        if excluded is not None and not isinstance(excluded, list):
+            broken.append("`model_catalog.excluded_providers` must be a list")
+
+    for name, entry in (providers or {}).items():
+        # Mirror coerce_provider_id: unquoted YAML `2070:` loads as int and
+        # is a valid provider ID upstream.
+        name_id = "" if name is None else str(name).strip()
+        if not name_id:
+            broken.append(f"`providers` has an empty provider name after coercion: {name!r}")
+            continue
+        label = f"`providers.{name_id}`"
+        if not isinstance(entry, dict):
+            broken.append(f"{label} is not a mapping")
+            continue
+        # Disabled entries are hidden upstream; a half-edited disabled
+        # entry is not a broken live provider.
+        if not _provider_enabled(entry):
+            continue
+        enabled_names.append(name_id)
+
+        unknown = sorted(str(k) for k in entry if k not in constants.PROVIDER_ENTRY_KEYS)
+        if unknown:
+            notes.append(f"{label} has unrecognized key(s): {', '.join(unknown)}")
+
+        url = _provider_address(entry)
+        # A builtin provider block with no address is settings-only
+        # (timeouts / per-model metadata read by provider ID upstream);
+        # it needs neither an endpoint nor a credential key here.
+        settings_only_builtin = (
+            url is None and name_id.lower() in constants.BUILTIN_PROVIDER_IDS
+        )
+        if url is None and not settings_only_builtin:
+            broken.append(f"{label} has no usable base_url/url/api address (one is required)")
+
+        # Upstream's normalizer keeps only bool/str for discover_models.
+        dm = entry.get("discover_models")
+        if dm is not None and not isinstance(dm, (bool, str)):
+            broken.append(
+                f"{label}.discover_models must be a boolean or string, got {type(dm).__name__}"
+            )
+
+        models = entry.get("models")
+        if models is not None:
+            if isinstance(models, dict):
+                persisted = _persisted_catalog_count(entry)
+                if persisted is not None:
+                    flood_notes.append(
+                        f"{label} carries a persisted discovered catalog "
+                        f"({persisted} model(s), models_discovered) — metadata, not a pin; "
+                        f"the picker still lists these persisted IDs — replace the mapping "
+                        f"with a list allowlist AND set discover_models: false to stop "
+                        f"the flood (discover_models: false alone stops probing but "
+                        f"the persisted IDs remain listed) "
+                        
+                    )
+                elif not settings_only_builtin:
+                    notes.append(f"{label}.models is a dict (per-model metadata, not an allowlist)")
+                # settings-only builtin: a models dict is per-model settings
+                # (e.g. timeouts), read by provider ID upstream — no note.
+            elif isinstance(models, (list, str)):
+                pass  # allowlist shapes upstream accepts
+            else:
+                broken.append(f"{label}.models must be a list/string allowlist or a dict (metadata)")
+
+        # Credentials declared in config.yaml: a string-valued credential
+        # key, a credential-bearing extra header (Authorization / API-key
+        # headers only — an ordinary header like User-Agent is not
+        # authentication), or a loopback endpoint (keyless by design).
+        # Credentials pooled via `hermes auth` live in auth.json, which
+        # this check does not read, so the note says only that none is
+        # declared in config.yaml.
+        def _str_field(*keys):
+            for k in keys:
+                v = entry.get(k)
+                if isinstance(v, str) and v.strip():
+                    return True
+            return False
+
+        extra_headers = entry.get("extra_headers")
+        has_headers_cred = isinstance(extra_headers, dict) and any(
+            isinstance(k, str)
+            and k.strip().lower() in {"authorization", "x-api-key", "api-key"}
+            and isinstance(v, str) and v.strip()
+            for k, v in extra_headers.items()
+        )
+        if not settings_only_builtin and not (
+            _str_field("key_cmd", "key_env", "api_key_env", "api_key", "apiKey", "keyEnv", "apiKeyEnv")
+            or has_headers_cred
+            or (url is not None and _provider_is_loopback(url))
+        ):
+            auth_issues.append(
+                f"{label} has no credential declared in config.yaml "
+                f"(key_cmd/key_env/api_key/api_key_env) and is not a loopback endpoint; "
+                f"credentials from `hermes auth` pooling (auth.json) or the derived "
+                f"`HERMES_CUSTOM_<SLUG>_API_KEY` env var are not read by this check"
+            )
+
+    all_notes = notes + auth_issues + legacy_issues + flood_notes
+    if broken:
+        return {
+            "id": "PROVIDER_CONFIG_INVALID",
+            "status": "broken",
+            "reason": f"{len(broken)} provider issue(s)",
+            "detail": broken + all_notes,
+        }
+    if flood_notes:
+        return {
+            "status": "informational",
+            "reason": f"{len(flood_notes)} catalog flood note(s); {len(all_notes)} total note(s)",
+            "detail": all_notes,
+        }
+    if all_notes:
+        return {
+            "status": "informational",
+            "reason": f"{len(all_notes)} provider note(s)",
+            "detail": all_notes,
+        }
+    if enabled_names:
+        return {
+            "status": "healthy",
+            "reason": (
+                f"providers well-formed ({len(enabled_names)} entr"
+                f"{'y' if len(enabled_names) == 1 else 'ies'})"
+            ),
+            "detail": enabled_names,
+        }
+    return {
+        "status": "healthy",
+        "reason": "no enabled `providers:` entries; Hermes defaults apply",
+        "detail": None,
+    }
+
+
 # --- MCP ------------------------------------------------------------------
 
 def _parse_enabled(value, default=True):
@@ -3732,6 +4057,23 @@ FINDING_IDS: dict[str, tuple[str, str, str]] = {
         "activate one with `hermes skin use <name>`, or simplify an oversized "
         "skin document."),
     ),
+    "PROVIDER_CONFIG_INVALID": (
+        "provider config invalid",
+        ("A provider entry is structurally invalid (wrong shape or no usable "
+        "address), so that provider will not load; an invalid optional value "
+        "(such as a non-boolean/non-string `discover_models`) is dropped by "
+        "Hermes' normalizer and that setting silently does not take effect."),
+        ("Fix the listed entries in `config.yaml` — `providers` must be a "
+        "mapping whose entries each carry a usable `base_url`, `url`, or "
+        "`api` address (tried in that order); `custom_providers` must be a "
+        "list of mappings with an address; `model_catalog` must be a mapping; "
+        "and `discover_models` must be a boolean or string. Then re-run "
+        "`hermes guide providers`."),
+    ),
+    # Catalog-flood findings are informational and carry no id (the house
+    # pattern for informational envelopes); their actionable detail is in
+    # the check's own notes. Remove any persisted discovered catalog or
+    # set `model_catalog.enabled: false` / extend `excluded_providers`.
 }
 
 _FINDING_STATUSES = ("broken", "unknown")
@@ -5265,6 +5607,7 @@ def check_display():
 _CHECKS = [
     ("config", check_config_parses),
     ("context", check_context_budget),
+    ("providers", check_providers),
     ("mcp", check_mcp_servers_shape),
     ("skills", check_skills),
     ("commands", check_commands),
