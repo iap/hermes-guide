@@ -101,7 +101,8 @@ def main():
 """, "informational", must_contain=("model_catalog.enabled",))
 
     run_case("6 legacy custom_providers", """custom_providers:
-  - base_url: https://api.example.com/v1
+  - name: test-gw
+    base_url: https://api.example.com/v1
 """, "informational", must_contain=("custom_providers",))
 
     run_case("7 no providers section", """model:
@@ -160,7 +161,8 @@ def main():
 
     # Legacy format gets the same persisted-catalog flood note.
     run_case("16 legacy persisted catalog", """custom_providers:
-  - base_url: https://api.example.com/v1
+  - name: test-gw
+    base_url: https://api.example.com/v1
     key_env: MY_API_KEY
     models_discovered: true
     models:
@@ -183,6 +185,47 @@ def main():
     extra_headers:
       Authorization: Bearer REPLACE_ME
 """, "healthy", must_not_contain=("no credential declared",))
+
+    run_case("19 null legacy section is absent", """custom_providers:
+""", "healthy")
+
+    run_case("20 nameless legacy entry dropped", """custom_providers:
+  - base_url: https://api.example.com/v1
+""", "broken", must_contain=("no provider `name`",))
+
+    run_case("21 integer provider id coerced", """providers:
+  2070:
+    api: https://api.example.com/v1
+    key_env: MY_API_KEY
+""", "healthy", must_not_contain=("empty provider name",))
+
+    run_case("22 enabled: 0 disables upstream", """providers:
+  off-gateway:
+    enabled: 0
+    models:
+      - model-a
+""", "healthy")
+
+    run_case("23 builtin settings-only block", """providers:
+  anthropic:
+    request_timeout_seconds: 30
+  openai-codex:
+    models:
+      gpt-5.4:
+        stale_timeout_seconds: 1800
+""", "healthy", must_not_contain=("no usable", "no credential declared"))
+
+    run_case("24 baseUrl shadowed by empty base_url", """providers:
+  camel:
+    base_url: ""
+    baseUrl: https://api.example.com/v1
+    key_env: MY_API_KEY
+""", "broken", must_contain=("no usable",))
+
+    run_case("25 127.example.test is not loopback", """providers:
+  tricky:
+    api: https://127.example.test/v1
+""", "informational", must_contain=("no credential declared",))
 
     print("\nALL TESTS PASSED")
 

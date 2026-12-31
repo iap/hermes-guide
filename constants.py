@@ -232,7 +232,19 @@ PROVIDER_ENTRY_KEYS = frozenset({
     "ssl_verify", "catalog_provider", "session_affinity_header",
     "sessionAffinityHeader", "gemini_api", "enabled",
 })
-PROVIDER_ADDRESS_FIELDS = ("base_url", "url", "api", "baseUrl")
+PROVIDER_ADDRESS_FIELDS = ("base_url", "url", "api")
+# Builtin provider IDs (hermes_cli/auth.py PROVIDER_REGISTRY keys, verified
+# v0.23.2): a providers.<builtin> block with no address is a legitimate
+# settings-only block (timeouts/models metadata read by provider ID), not a
+# broken custom endpoint.
+BUILTIN_PROVIDER_IDS = frozenset({
+    "ai-gateway", "alibaba", "alibaba-coding-plan", "anthropic", "arcee",
+    "azure-foundry", "bedrock", "deepseek", "gemini", "gmi", "huggingface",
+    "kilocode", "kimi-coding", "kimi-coding-cn", "lmstudio", "minimax",
+    "minimax-cn", "nvidia", "ollama-cloud", "openai-api", "openai-codex",
+    "opencode-go", "opencode-zen", "qwen-oauth", "stepfun",
+    "tencent-tokenhub", "tencent-tokenplan", "vertex", "xai", "xiaomi", "zai",
+})
 
 # Near-duplicate detection budget: entries beyond this count skip the pairwise
 # pass (reported as truncated) so an over-limit store cannot stall a session

@@ -1059,19 +1059,41 @@ def check_context_budget():
 _PLACEHOLDER_RE = re.compile(r"\{[^}]+\}")
 
 
+def _provider_enabled(entry):
+    """Mirror upstream is_provider_enabled (config_providers.py).
+
+    Absent defaults enabled; booleans pass through; strings are disabled
+    only for false/0/no/off; every other value (including an explicit
+    null) is bool(flag).
+    """
+    if "enabled" not in entry:
+        return True
+    flag = entry.get("enabled")
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(flag, str):
+        return flag.strip().lower() not in {"false", "0", "no", "off"}
+    return bool(flag)
+
+
 def _provider_address(entry):
     """First usable address, mirroring upstream _pick_provider_base_url.
 
-    Order is base_url, url, api (then the baseUrl camel alias); blank or
-    non-string values are skipped, unresolved {placeholder} values are
+    Upstream first copies the camelCase alias `baseUrl` into `base_url`
+    only when `base_url` is absent, then tries base_url, url, api. Blank
+    or non-string values are skipped, unresolved {placeholder} values are
     accepted unvalidated, and anything else must parse with a scheme and
     host. The value itself is never echoed into a finding (it may carry
     embedded credentials or query tokens).
     """
     from urllib.parse import urlparse
 
+    effective = entry
+    if "base_url" not in entry and "baseUrl" in entry:
+        effective = dict(entry)
+        effective["base_url"] = entry["baseUrl"]
     for field in constants.PROVIDER_ADDRESS_FIELDS:
-        raw = entry.get(field)
+        raw = effective.get(field)
         if not (isinstance(raw, str) and raw.strip()):
             continue
         candidate = raw.strip()
@@ -1087,13 +1109,24 @@ def _provider_address(entry):
 
 
 def _provider_is_loopback(url):
+    """True only for localhost or an IP-literal loopback address.
+
+    A DNS name that merely starts with ``127.`` (e.g. 127.example.test)
+    is not loopback, so literal parsing decides.
+    """
+    import ipaddress
     from urllib.parse import urlparse
 
     try:
         host = (urlparse(url).hostname or "").lower()
     except ValueError:
         return False
-    return host == "localhost" or host == "::1" or host.startswith("127.")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _model_catalog_explicitly_enabled(value):
@@ -1162,7 +1195,9 @@ def check_providers():
     # runtime, deduplicated against providers:; migrated on update).
     if "custom_providers" in data:
         legacy = data["custom_providers"]
-        if not isinstance(legacy, list):
+        if legacy is None:
+            pass  # explicit null: upstream treats it as an absent section
+        elif not isinstance(legacy, list):
             broken.append("`custom_providers` must be a list")
         elif legacy:
             legacy_issues.append(
@@ -1173,6 +1208,12 @@ def check_providers():
                 if not isinstance(entry, dict):
                     broken.append(f"`custom_providers[{idx}]` is not a mapping")
                     continue
+                legacy_name = entry.get("name")
+                if legacy_name is None or not str(legacy_name).strip():
+                    broken.append(
+                        f"`custom_providers[{idx}]` has no provider `name` — "
+                        f"Hermes drops nameless legacy entries"
+                    )
                 if _provider_address(entry) is None:
                     broken.append(
                         f"`custom_providers[{idx}]` has no usable base_url/url/api address"
@@ -1182,9 +1223,11 @@ def check_providers():
                     flood_notes.append(
                         f"`custom_providers[{idx}]` carries a persisted discovered catalog "
                         f"({persisted} model(s), models_discovered) — metadata, not a pin; "
-                        f"removing it only reduces config bloat — to stop the picker flood, "
-                        f"pin a list allowlist AND set discover_models: false together "
-                        f"(either alone still discovers the full catalog)"
+                        f"the picker still lists these persisted IDs — replace the mapping "
+                        f"with a list allowlist AND set discover_models: false to stop "
+                        f"the flood (discover_models: false alone stops probing but "
+                        f"the persisted IDs remain listed) "
+                        
                     )
 
     providers = data.get("providers")
@@ -1207,28 +1250,34 @@ def check_providers():
             broken.append("`model_catalog.excluded_providers` must be a list")
 
     for name, entry in (providers or {}).items():
-        label = f"`providers.{name}`"
-        if not isinstance(name, str) or not name.strip():
-            broken.append(f"`providers` has a non-string or empty provider name: {name!r}")
+        # Mirror coerce_provider_id: unquoted YAML `2070:` loads as int and
+        # is a valid provider ID upstream.
+        name_id = "" if name is None else str(name).strip()
+        if not name_id:
+            broken.append(f"`providers` has an empty provider name after coercion: {name!r}")
             continue
+        label = f"`providers.{name_id}`"
         if not isinstance(entry, dict):
             broken.append(f"{label} is not a mapping")
             continue
         # Disabled entries are hidden upstream; a half-edited disabled
         # entry is not a broken live provider.
-        if entry.get("enabled") is False or (
-            isinstance(entry.get("enabled"), str)
-            and entry["enabled"].strip().lower() in {"false", "0", "no", "off"}
-        ):
+        if not _provider_enabled(entry):
             continue
-        enabled_names.append(name)
+        enabled_names.append(name_id)
 
         unknown = sorted(str(k) for k in entry if k not in constants.PROVIDER_ENTRY_KEYS)
         if unknown:
             notes.append(f"{label} has unrecognized key(s): {', '.join(unknown)}")
 
         url = _provider_address(entry)
-        if url is None:
+        # A builtin provider block with no address is settings-only
+        # (timeouts / per-model metadata read by provider ID upstream);
+        # it needs neither an endpoint nor a credential key here.
+        settings_only_builtin = (
+            url is None and name_id.lower() in constants.BUILTIN_PROVIDER_IDS
+        )
+        if url is None and not settings_only_builtin:
             broken.append(f"{label} has no usable base_url/url/api address (one is required)")
 
         # Upstream's normalizer keeps only bool/str for discover_models.
@@ -1246,12 +1295,16 @@ def check_providers():
                     flood_notes.append(
                         f"{label} carries a persisted discovered catalog "
                         f"({persisted} model(s), models_discovered) — metadata, not a pin; "
-                        f"removing it only reduces config bloat — to stop the picker flood, "
-                        f"pin a list allowlist AND set discover_models: false together "
-                        f"(either alone still discovers the full catalog)"
+                        f"the picker still lists these persisted IDs — replace the mapping "
+                        f"with a list allowlist AND set discover_models: false to stop "
+                        f"the flood (discover_models: false alone stops probing but "
+                        f"the persisted IDs remain listed) "
+                        
                     )
-                else:
+                elif not settings_only_builtin:
                     notes.append(f"{label}.models is a dict (per-model metadata, not an allowlist)")
+                # settings-only builtin: a models dict is per-model settings
+                # (e.g. timeouts), read by provider ID upstream — no note.
             elif isinstance(models, (list, str)):
                 pass  # allowlist shapes upstream accepts
             else:
@@ -1278,7 +1331,7 @@ def check_providers():
             and isinstance(v, str) and v.strip()
             for k, v in extra_headers.items()
         )
-        if not (
+        if not settings_only_builtin and not (
             _str_field("key_cmd", "key_env", "api_key_env", "api_key", "apiKey", "keyEnv", "apiKeyEnv")
             or has_headers_cred
             or (url is not None and _provider_is_loopback(url))
