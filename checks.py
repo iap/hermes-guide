@@ -1110,6 +1110,28 @@ def _model_catalog_explicitly_enabled(value):
     return bool(value) if isinstance(value, (int, float)) else False
 
 
+def _persisted_catalog_count(entry):
+    """Count of a Hermes-persisted discovered catalog, or None.
+
+    Entry-level ``models_discovered: true`` (current shape) or the legacy
+    in-mapping ``__discovered_model_catalog__`` sentinel (older shape),
+    mirroring model_switch.py::_entry_models_discovered. Applies to both
+    `providers:` entries and legacy `custom_providers:` entries, which
+    upstream normalizes through the same path.
+    """
+    models = entry.get("models")
+    if not isinstance(models, dict):
+        return None
+    if entry.get("models_discovered") is not True and (
+        models.get("__discovered_model_catalog__") is not True
+    ):
+        return None
+    return sum(
+        1 for k in models
+        if k not in ("__discovered_model_catalog__", "__explicit_model_allowlist__")
+    )
+
+
 def check_providers():
     """Audit `providers:` / legacy `custom_providers:` for structural
     validity and persisted-catalog flood risk. Read-only.
@@ -1150,9 +1172,18 @@ def check_providers():
             for idx, entry in enumerate(legacy):
                 if not isinstance(entry, dict):
                     broken.append(f"`custom_providers[{idx}]` is not a mapping")
-                elif _provider_address(entry) is None:
+                    continue
+                if _provider_address(entry) is None:
                     broken.append(
                         f"`custom_providers[{idx}]` has no usable base_url/url/api address"
+                    )
+                persisted = _persisted_catalog_count(entry)
+                if persisted is not None:
+                    flood_notes.append(
+                        f"`custom_providers[{idx}]` carries a persisted discovered catalog "
+                        f"({persisted} model(s), models_discovered) — metadata, not a pin; "
+                        f"remove it, migrate to `providers:` as a list allowlist, or set "
+                        f"discover_models: false"
                     )
 
     providers = data.get("providers")
@@ -1209,17 +1240,11 @@ def check_providers():
         models = entry.get("models")
         if models is not None:
             if isinstance(models, dict):
-                discovered = entry.get("models_discovered") is True or (
-                    models.get("__discovered_model_catalog__") is True
-                )
-                persisted = {
-                    k: v for k, v in models.items()
-                    if k not in ("__discovered_model_catalog__", "__explicit_model_allowlist__")
-                }
-                if discovered:
+                persisted = _persisted_catalog_count(entry)
+                if persisted is not None:
                     flood_notes.append(
                         f"{label} carries a persisted discovered catalog "
-                        f"({len(persisted)} model(s), models_discovered) — metadata, not a "
+                        f"({persisted} model(s), models_discovered) — metadata, not a "
                         f"pin; remove it or convert to a list with discover_models: false"
                     )
                 else:
@@ -1229,14 +1254,26 @@ def check_providers():
             else:
                 broken.append(f"{label}.models must be a list/string allowlist or a dict (metadata)")
 
-        # Credentials: a string-valued credential key, credential-bearing
-        # extra_headers, or a loopback endpoint (keyless by design).
+        # Credentials declared in config.yaml: a string-valued credential
+        # key, a credential-bearing extra header (Authorization / API-key
+        # headers only — an ordinary header like User-Agent is not
+        # authentication), or a loopback endpoint (keyless by design).
+        # Credentials pooled via `hermes auth` live in auth.json, which
+        # this check does not read, so the note says only that none is
+        # declared in config.yaml.
         def _str_field(*keys):
-            return any(isinstance(entry.get(k), str) and entry.get(k).strip() for k in keys)
+            for k in keys:
+                v = entry.get(k)
+                if isinstance(v, str) and v.strip():
+                    return True
+            return False
 
         extra_headers = entry.get("extra_headers")
         has_headers_cred = isinstance(extra_headers, dict) and any(
-            isinstance(v, str) and v.strip() for v in extra_headers.values()
+            isinstance(k, str)
+            and k.strip().lower() in {"authorization", "x-api-key", "api-key"}
+            and isinstance(v, str) and v.strip()
+            for k, v in extra_headers.items()
         )
         if not (
             _str_field("key_cmd", "key_env", "api_key_env", "api_key", "apiKey", "keyEnv", "apiKeyEnv")
@@ -1244,8 +1281,9 @@ def check_providers():
             or (url is not None and _provider_is_loopback(url))
         ):
             auth_issues.append(
-                f"{label} has no credential key (key_cmd/key_env/api_key/api_key_env) "
-                f"and is not a loopback endpoint — runs unauthenticated"
+                f"{label} has no credential declared in config.yaml "
+                f"(key_cmd/key_env/api_key/api_key_env) and is not a loopback endpoint; "
+                f"credentials pooled via `hermes auth` in auth.json are not read by this check"
             )
 
     all_notes = notes + auth_issues + legacy_issues + flood_notes

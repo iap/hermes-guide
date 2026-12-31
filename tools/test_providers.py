@@ -115,7 +115,7 @@ def main():
   my-gateway:
     api: https://api.example.com/v1
     bogus_key: value
-""", "informational", must_contain=("bogus_key", "no credential key"))
+""", "informational", must_contain=("bogus_key", "no credential declared in config.yaml", "auth.json"))
 
     # Disabled entries are hidden upstream: half-edited disabled entry is
     # not a broken live provider.
@@ -130,7 +130,7 @@ def main():
     run_case("11 url field + loopback loopback-no-key", """providers:
   local:
     url: http://127.0.0.1:11434/v1
-""", "healthy", must_not_contain=("no credential key", "no usable"))
+""", "healthy", must_not_contain=("no credential declared", "no usable"))
 
     # Placeholder URLs expand at runtime: accepted, never broken, and the
     # raw value is not echoed.
@@ -149,6 +149,40 @@ def main():
 
     run_case("14 empty providers", """providers: {}
 """, "healthy")
+
+    # baseUrl is a supported upstream camelCase address alias: accepted
+    # and not flagged as an unrecognized key.
+    run_case("15 baseUrl alias", """providers:
+  camel:
+    baseUrl: https://api.example.com/v1
+    key_env: MY_API_KEY
+""", "healthy", must_not_contain=("unrecognized", "no usable"))
+
+    # Legacy format gets the same persisted-catalog flood note.
+    run_case("16 legacy persisted catalog", """custom_providers:
+  - base_url: https://api.example.com/v1
+    key_env: MY_API_KEY
+    models_discovered: true
+    models:
+      model-a: {}
+      model-b: {}
+""", "informational", must_contain=("persisted discovered catalog", "custom_providers[0]"))
+
+    # An ordinary header is not authentication.
+    run_case("17 ordinary header is not a credential", """providers:
+  my-gateway:
+    api: https://api.example.com/v1
+    extra_headers:
+      User-Agent: my-client
+""", "informational", must_contain=("no credential declared in config.yaml",))
+
+    # A credential-bearing header is.
+    run_case("18 Authorization header credential", """providers:
+  my-gateway:
+    api: https://api.example.com/v1
+    extra_headers:
+      Authorization: Bearer REPLACE_ME
+""", "healthy", must_not_contain=("no credential declared",))
 
     print("\nALL TESTS PASSED")
 

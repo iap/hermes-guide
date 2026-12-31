@@ -222,7 +222,7 @@ SKILL_FOR_SCOPE = {
 # upstream's warning set omits it, so it is known here. Address fields are
 # tried in upstream _pick_provider_base_url order: base_url, url, api.
 PROVIDER_ENTRY_KEYS = frozenset({
-    "provider", "name", "api", "url", "base_url", "api_key", "apiKey",
+    "provider", "name", "api", "url", "base_url", "baseUrl", "api_key", "apiKey",
     "key_env", "keyEnv", "api_key_env", "apiKeyEnv", "key_cmd",
     "api_mode", "apiMode", "transport", "model", "default_model",
     "defaultModel", "models", "models_discovered", "context_length",
