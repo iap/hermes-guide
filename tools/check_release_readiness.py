@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -57,9 +58,19 @@ def _run_split(*args: str) -> tuple[int, str, str]:
     JSON consumers must parse stdout only: CLIs can emit telemetry or
     diagnostics on stderr alongside valid stdout payloads.
     """
+    child_env = os.environ.copy()
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    child_env["PYTHONUTF8"] = "1"
     try:
         p = subprocess.run(
-            list(args), capture_output=True, text=True, cwd=REPO, timeout=60
+            list(args),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=child_env,
+            cwd=REPO,
+            timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", str(exc)

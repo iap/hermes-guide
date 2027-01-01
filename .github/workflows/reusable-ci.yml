@@ -474,6 +474,12 @@ jobs:
         # Needs only the stdlib, so it is safe in the fast tier too.
         run: python tools/test_claim_validation.py
 
+      - name: Subprocess UTF-8 contract regression
+        # Windows cp1252 must not decode gh/git UTF-8 output into a reader
+        # crash; the covered maintainer tools pin encoding/errors explicitly.
+        # Stdlib-only source contract, so it belongs in the fast tier.
+        run: python tools/test_subprocess_utf8.py
+
       - name: CLI resolution regression test
         # Fabricates POSIX console scripts to stand in for hermes entry points,
         # which needs a POSIX shell and real permission bits — same reason the
