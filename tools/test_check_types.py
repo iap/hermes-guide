@@ -15,6 +15,7 @@ Usage: python tools/test_check_types.py   (exit 0 clean, 1 a case failed)
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -24,17 +25,22 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "tools" / "check_types.py"
 
 
-def run(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+def run(
+    args: list[str], cwd: Path, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
-        args, capture_output=True, text=True, cwd=cwd, timeout=300, check=False,
+        args, capture_output=True, text=True, cwd=cwd, timeout=300, check=False, env=env,
     )
 
 
 def main() -> int:
     failures: list[str] = []
 
-    # Absent toolchain: -S drops site-packages, so find_spec misses.
-    r = run([sys.executable, "-S", str(SCRIPT)], cwd=REPO)
+    # Absent toolchain: -S drops site-packages so find_spec misses — but
+    # -S preserves PYTHONPATH, which could leak a toolchain back in, so
+    # clear it explicitly for this subprocess.
+    absent_env = {**os.environ, "PYTHONPATH": ""}
+    r = run([sys.executable, "-S", str(SCRIPT)], cwd=REPO, env=absent_env)
     if r.returncode != 0 or "SKIP:" not in r.stdout:
         failures.append(
             f"absent-toolchain path: rc={r.returncode} out={r.stdout[:200]!r} err={r.stderr[:200]!r}"
