@@ -52,13 +52,17 @@ def main() -> int:
         failures.append(
             f"present-toolchain path: rc={r.returncode} out={r.stdout[:200]!r} err={r.stderr[:200]!r}"
         )
+    repo_marker = "mypy clean" if "mypy clean" in r.stdout else "SKIP:"
 
-    # Foreign cwd: same verdict (config comes from --config-file, not cwd).
+    # Foreign cwd: same verdict marker as the repo run, not just rc 0 —
+    # a foreign SKIP hiding a repo "mypy clean" (or vice versa) must fail.
+    # Config comes from --config-file, not the caller's cwd.
     with tempfile.TemporaryDirectory() as td:
         r = run([sys.executable, str(SCRIPT)], cwd=Path(td))
-        if r.returncode != 0:
+        if r.returncode != 0 or repo_marker not in r.stdout:
             failures.append(
-                f"foreign-cwd path: rc={r.returncode} out={r.stdout[:200]!r} err={r.stderr[:200]!r}"
+                f"foreign-cwd path: rc={r.returncode} marker={repo_marker!r} "
+                f"out={r.stdout[:200]!r} err={r.stderr[:200]!r}"
             )
         if (Path(td) / ".mypy_cache").exists():
             failures.append("foreign-cwd path: mypy cache leaked into the caller's directory")
