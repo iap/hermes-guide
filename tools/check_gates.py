@@ -43,6 +43,7 @@ _GATES: dict[str, str] = {
     "check_scanner_hygiene.py": "regex over skills text; mirrors upstream guard patterns",
     "check_eol_contract.py": "reads .gitattributes plus `git ls-files --eol`; no network",
     "verify_plugin.py": "validates plugin manifest, registration, and read-only contract against official schema",
+    "check_types.py": "mypy over a valid-named copy of the core modules; explicit SKIP (exit 0) when mypy is absent locally — CI installs the pin first, so CI never skips",
 }
 
 # Flags a gate needs to stay read-only. Bare `gen_changelog.py` REWRITES
@@ -128,10 +129,16 @@ def main(argv: list[str]) -> int:
 
     gates = [g for g in _GATES if not opts.quick or g in _QUICK]
     failed: list[str] = []
+    skipped: list[str] = []
 
     for script in gates:
         code, out = _run(script)
         if code == 0:
+            # A gate that reports SKIP (toolchain absent locally) exited 0
+            # but did not run: count it separately so the summary never
+            # claims a pass for work that did not happen.
+            if "SKIP:" in out:
+                skipped.append(script)
             # Neighbors print their own summary; keep theirs, don't restate.
             print(f"  ok    {script}  {out.splitlines()[0] if out else 'OK'}")
             continue
@@ -148,7 +155,9 @@ def main(argv: list[str]) -> int:
         print("CI runs the same gates. `--list` shows what this tier omits.", file=sys.stderr)
         return 1
 
-    print(f"OK: {len(gates)}/{len(gates)} hermetic gate(s) passed")
+    passed = len(gates) - len(skipped)
+    suffix = f" ({len(skipped)} skipped: {', '.join(skipped)})" if skipped else ""
+    print(f"OK: {passed}/{len(gates)} hermetic gate(s) passed{suffix}")
     return 0
 
 
