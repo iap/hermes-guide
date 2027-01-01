@@ -21,11 +21,20 @@ codepage and is fixed by the same keyword pair.
 from __future__ import annotations
 
 import ast
+import os
 import sys
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TOOLS = REPO / "tools"
+
+EM_DASH = "—"
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 # Maintainer tools whose child output is UTF-8 and which run on native
 # Windows. Expand deliberately. check_cli_surface.py and check_types.py still
@@ -103,18 +112,100 @@ def check_file(name: str) -> list[str]:
     return problems
 
 
+@contextmanager
+def _scrub_utf8_env():
+    """Remove ambient UTF-8 overrides so a child sees the locale codepage.
+
+    The regression runner sets PYTHONUTF8=1 for its own children; scrubbing
+    inside the test makes the probe deterministic on a cp1252 Windows host
+    regardless of how the test itself was launched.
+    """
+    saved = {key: os.environ.pop(key, None) for key in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _check_gates_child_encoding() -> list[str]:
+    """check_gates must make its Python gate children EMIT utf-8, not just decode it."""
+    import check_gates as cg
+
+    problems: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tools").mkdir()
+        probe = root / "tools" / "utf8_probe.py"
+        probe.write_text(
+            "import sys\n"
+            f"print({EM_DASH!r})\n"
+            "print(sys.stdout.encoding)\n",
+            encoding="utf-8",
+        )
+        original_repo = cg.REPO
+        cg.REPO = root
+        try:
+            with _scrub_utf8_env():
+                code, out = cg._run("utf8_probe.py")
+        finally:
+            cg.REPO = original_repo
+    if code != 0:
+        problems.append(f"check_gates probe exited {code}: {out[:300]}")
+    if EM_DASH not in out:
+        problems.append(
+            "check_gates child output lost the em dash (child not emitting UTF-8): "
+            f"{out[:300]!r}"
+        )
+    if "utf-8" not in out.lower():
+        problems.append(
+            f"check_gates child stdout encoding was not utf-8: {out[:300]!r}"
+        )
+    return problems
+
+
+def _check_release_readiness_child_encoding() -> list[str]:
+    """The readiness runner spawns Python delegate guards through _run_split."""
+    import check_release_readiness as rr
+
+    with _scrub_utf8_env():
+        code, out, err = rr._run_split(
+            sys.executable,
+            "-c",
+            "import sys; print('" + EM_DASH + "'); print(sys.stdout.encoding)",
+        )
+    if code != 0:
+        return [f"release_readiness probe exited {code}: {err[:300]}"]
+    problems: list[str] = []
+    if EM_DASH not in out:
+        problems.append(
+            "release_readiness child output lost the em dash (child not emitting UTF-8): "
+            f"{out[:300]!r}"
+        )
+    if "utf-8" not in out.lower():
+        problems.append(
+            f"release_readiness child stdout encoding was not utf-8: {out[:300]!r}"
+        )
+    return problems
+
+
 def main() -> int:
     problems: list[str] = []
     for name in COVERED:
         problems.extend(check_file(name))
+    problems.extend(_check_gates_child_encoding())
+    problems.extend(_check_release_readiness_child_encoding())
     if problems:
         print("FAIL: subprocess UTF-8 contract violated:")
         for problem in problems:
             print(f"  {problem}")
         return 1
     print(
-        f"OK: {len(COVERED)} maintainer tools decode text-mode subprocess "
-        "output as UTF-8 with replacement"
+        f"OK: {len(COVERED)} maintainer tools decode text-mode subprocess output "
+        "as UTF-8/replace and Python children emit UTF-8"
     )
     return 0
 

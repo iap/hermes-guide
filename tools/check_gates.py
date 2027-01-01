@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -73,6 +74,21 @@ _SLOW: dict[str, str] = {
 }
 
 
+def _child_env() -> dict[str, str]:
+    """Force Python gate children onto UTF-8 stdio.
+
+    The parent decodes child pipes as UTF-8; on a cp1252 Windows console a
+    Python child would otherwise encode its output in the locale codepage,
+    which is the mismatch that produced replacement characters (and can make
+    the runner's own print raise). gh/git emit UTF-8 themselves, so the extra
+    variables are harmless to the other commands the suite invokes.
+    """
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
 def _run(script: str) -> tuple[int, str]:
     """Return (returncode, combined output) for one gate."""
     # Gates live under tools/, except the scanner-hygiene guard: its literal
@@ -91,6 +107,7 @@ def _run(script: str) -> tuple[int, str]:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=_child_env(),
             cwd=REPO,
             timeout=300,
         )
