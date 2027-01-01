@@ -86,8 +86,13 @@ def _run(script: str) -> tuple[int, str]:
     args = _GATE_ARGS.get(script, ())
     try:
         proc = subprocess.run(
-            [sys.executable, str(path), *args], capture_output=True, text=True,
-            cwd=REPO, timeout=300,
+            [sys.executable, str(path), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=REPO,
+            timeout=300,
         )
     except subprocess.TimeoutExpired:
         return 124, f"error: gate tools/{script} timed out after 300 s"

@@ -59,7 +59,13 @@ def _run_split(*args: str) -> tuple[int, str, str]:
     """
     try:
         p = subprocess.run(
-            list(args), capture_output=True, text=True, cwd=REPO, timeout=60
+            list(args),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=REPO,
+            timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", str(exc)

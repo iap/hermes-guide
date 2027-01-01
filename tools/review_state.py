@@ -111,7 +111,13 @@ class GateError(RuntimeError):
 def _gh(args: list[str]) -> str:
     try:
         proc = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, timeout=120, check=False
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GateError(f"gh could not run: {exc}") from exc
