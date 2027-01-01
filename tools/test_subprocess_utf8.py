@@ -199,9 +199,9 @@ def main() -> int:
     problems.extend(_check_gates_child_encoding())
     problems.extend(_check_release_readiness_child_encoding())
     if problems:
-        print("FAIL: subprocess UTF-8 contract violated:")
+        print("FAIL: subprocess UTF-8 contract violated:", file=sys.stderr)
         for problem in problems:
-            print(f"  {problem}")
+            print(f"  {problem}", file=sys.stderr)
         return 1
     print(
         f"OK: {len(COVERED)} maintainer tools decode text-mode subprocess output "
